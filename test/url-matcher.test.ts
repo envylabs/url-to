@@ -429,41 +429,6 @@ describe("Routes with a schema", () => {
   });
 });
 
-describe("unsupported templates", () => {
-  const matchUrl = createUrlMatcher(operators, "https://example.com");
-
-  it.each([
-    ["File", operators.File],
-    ["Label", operators.Label],
-    ["Matrix", operators.Matrix],
-    ["Segments", operators.Segments],
-  ] as const)(
-    "throw a TypeError naming the Route and Route Set on first match: %s",
-    (name, unsupported) => {
-      expect(() => matchUrl(unsupported, "https://other.test/")).toThrow(
-        new RegExp(
-          `^Route "${name}" in Route Set "operators" can't be used for URL Matching: `,
-        ),
-      );
-    },
-  );
-
-  it("throw for a simple expression with several or exploded variables", () => {
-    const shapes = defineRouteSet("shapes", {
-      List: route("/list/{ids*}"),
-      Size: route("/size/{x,y}"),
-    });
-    const matchShape = createUrlMatcher(shapes, "https://example.com");
-
-    expect(() =>
-      matchShape(shapes.Size, "https://example.com/size/1,2"),
-    ).toThrow(TypeError);
-    expect(() => matchShape(shapes.List, "https://example.com/list/1")).toThrow(
-      TypeError,
-    );
-  });
-});
-
 describe("messages", () => {
   it("never include a value from the URL", () => {
     const secrets = defineRouteSet("secrets", {
@@ -480,5 +445,264 @@ describe("messages", () => {
     expect(() =>
       matchUrl(secrets.Tokens, "https://example.com/tokens/s3cret"),
     ).not.toThrow(/s3cret/);
+  });
+});
+
+describe("simple expressions with several or exploded variables", () => {
+  const shapes = defineRouteSet("shapes", {
+    List: route("/list/{ids*}"),
+    Size: route("/size/{x,y}"),
+  });
+  const matchUrl = createUrlMatcher(shapes, "https://example.com");
+
+  it("split on commas", () => {
+    expect(matchUrl(shapes.Size, "https://example.com/size/1,2")).toEqual({
+      data: { x: "1", y: "2" },
+      success: true,
+    });
+  });
+
+  it("leave later variables undefined when values run out", () => {
+    expect(matchUrl(shapes.Size, "https://example.com/size/1")).toEqual({
+      issues: [{ message: "is required", path: ["y"] }],
+      success: false,
+    });
+    expect(
+      matchUrl(shapes.Size, "https://example.com/size/1,2,3"),
+    ).toBeUndefined();
+  });
+
+  it("read exploded variables as lists", () => {
+    expect(matchUrl(shapes.List, "https://example.com/list/1,a%2Cb,3")).toEqual(
+      { data: { ids: ["1", "a,b", "3"] }, success: true },
+    );
+    expect(matchUrl(shapes.List, "https://example.com/list/1")).toEqual({
+      data: { ids: ["1"] },
+      success: true,
+    });
+  });
+});
+
+describe("reserved expressions", () => {
+  const files = defineRouteSet("files", {
+    File: route("/files/{+path}"),
+    Raw: route("/files/{+path}/raw"),
+  });
+  const matchUrl = createUrlMatcher(files, "https://example.com");
+
+  it("may span a slash", () => {
+    expect(matchUrl(files.File, "https://example.com/files/a/b/c.txt")).toEqual(
+      { data: { path: "a/b/c.txt" }, success: true },
+    );
+    expect(matchUrl(files.Raw, "https://example.com/files/a/b/raw")).toEqual({
+      data: { path: "a/b" },
+      success: true,
+    });
+  });
+
+  it("prefer a following optional expression over a longer value", () => {
+    const typed = defineRouteSet("typed", {
+      File: route("/files/{+path}{.ext}", {
+        params: z.object({ ext: z.string().optional(), path: z.string() }),
+      }),
+    });
+    const matchTyped = createUrlMatcher(typed, "https://example.com");
+
+    expect(
+      matchTyped(typed.File, "https://example.com/files/a.b/c.tar.gz"),
+    ).toEqual({ data: { ext: "gz", path: "a.b/c.tar" }, success: true });
+    expect(matchTyped(typed.File, "https://example.com/files/a.b/c")).toEqual({
+      data: { path: "a.b/c" },
+      success: true,
+    });
+  });
+
+  it("never span the query or hash", () => {
+    expect(
+      matchUrl(files.File, "https://example.com/files/a/b?c=d#e/f"),
+    ).toEqual({ data: { path: "a/b" }, success: true });
+  });
+
+  it("are percent-decoded", () => {
+    expect(
+      matchUrl(files.File, "https://example.com/files/a%2Fb%20c:d"),
+    ).toEqual({ data: { path: "a/b c:d" }, success: true });
+  });
+});
+
+describe("path segment expressions", () => {
+  const docs = defineRouteSet("docs", {
+    Optional: route("/x{/a}{/b}", {
+      params: z.object({ a: z.string().optional(), b: z.string().optional() }),
+    }),
+    Sections: route("/docs{/sections*}", {
+      params: z.object({ sections: z.array(z.string()).optional() }),
+    }),
+    Segments: route("/docs{/section,page}"),
+  });
+  const matchUrl = createUrlMatcher(docs, "https://example.com");
+
+  it("match `/`-prefixed segments", () => {
+    expect(matchUrl(docs.Segments, "https://example.com/docs/a/b")).toEqual({
+      data: { page: "b", section: "a" },
+      success: true,
+    });
+    expect(
+      matchUrl(docs.Segments, "https://example.com/docs/a/b/c"),
+    ).toBeUndefined();
+  });
+
+  it("treat each variable as optional, as building does", () => {
+    expect(matchUrl(docs.Optional, "https://example.com/x/1")).toEqual({
+      data: { a: "1" },
+      success: true,
+    });
+    expect(matchUrl(docs.Optional, "https://example.com/x")).toEqual({
+      data: {},
+      success: true,
+    });
+    expect(matchUrl(docs.Optional, "https://example.com/x/1/2")).toEqual({
+      data: { a: "1", b: "2" },
+      success: true,
+    });
+  });
+
+  it("report a missing value of a template-only Route as invalid", () => {
+    expect(matchUrl(docs.Segments, "https://example.com/docs/a")).toEqual({
+      issues: [{ message: "is required", path: ["page"] }],
+      success: false,
+    });
+  });
+
+  it("report an empty segment as invalid Route Parameters", () => {
+    expect(matchUrl(docs.Segments, "https://example.com/docs//b")).toEqual({
+      issues: [{ message: "must not be empty", path: ["section"] }],
+      success: false,
+    });
+  });
+
+  it("read exploded variables as lists of any length", () => {
+    expect(
+      matchUrl(docs.Sections, "https://example.com/docs/a/b%2Fc/d"),
+    ).toEqual({ data: { sections: ["a", "b/c", "d"] }, success: true });
+    expect(matchUrl(docs.Sections, "https://example.com/docs")).toEqual({
+      data: {},
+      success: true,
+    });
+  });
+});
+
+describe("label expressions", () => {
+  const reports = defineRouteSet("reports", {
+    Archive: route("/archive{.parts*}"),
+    Report: route("/reports/{id}{.format}", {
+      params: z.object({ format: z.string().optional(), id: z.string() }),
+    }),
+  });
+  const matchUrl = createUrlMatcher(reports, "https://example.com");
+
+  it("take the text after the last dot, leaving the rest to the preceding variable", () => {
+    expect(
+      matchUrl(reports.Report, "https://example.com/reports/7.tar.csv"),
+    ).toEqual({
+      data: { format: "csv", id: "7.tar" },
+      success: true,
+    });
+  });
+
+  it("are optional", () => {
+    expect(matchUrl(reports.Report, "https://example.com/reports/7")).toEqual({
+      data: { id: "7" },
+      success: true,
+    });
+  });
+
+  it("never span a slash", () => {
+    expect(
+      matchUrl(reports.Report, "https://example.com/reports/7.a/b"),
+    ).toBeUndefined();
+  });
+
+  it("read exploded variables as lists", () => {
+    expect(
+      matchUrl(reports.Archive, "https://example.com/archive.tar.gz"),
+    ).toEqual({ data: { parts: ["tar", "gz"] }, success: true });
+  });
+});
+
+describe("path-style expressions", () => {
+  const maps = defineRouteSet("maps", {
+    Filters: route("/items{;tags*}", {
+      params: z.object({ tags: z.array(z.string()).optional() }),
+    }),
+    Point: route("/map{;lat,lng}", {
+      params: z.object({
+        lat: z.string().optional(),
+        lng: z.string().optional(),
+      }),
+    }),
+    Required: route("/items{;id,mode}"),
+  });
+  const matchUrl = createUrlMatcher(maps, "https://example.com");
+
+  it("match `;name=value` entries in template order", () => {
+    expect(
+      matchUrl(maps.Point, "https://example.com/map;lat=1.5;lng=a%3Bb"),
+    ).toEqual({
+      data: { lat: "1.5", lng: "a;b" },
+      success: true,
+    });
+    expect(
+      matchUrl(maps.Point, "https://example.com/map;lng=2;lat=1"),
+    ).toBeUndefined();
+  });
+
+  it("treat each variable as optional", () => {
+    expect(matchUrl(maps.Point, "https://example.com/map;lng=2")).toEqual({
+      data: { lng: "2" },
+      success: true,
+    });
+    expect(matchUrl(maps.Point, "https://example.com/map")).toEqual({
+      data: {},
+      success: true,
+    });
+    expect(matchUrl(maps.Required, "https://example.com/items;id=1")).toEqual({
+      issues: [{ message: "is required", path: ["mode"] }],
+      success: false,
+    });
+  });
+
+  it("read a bare `;name` as an empty value", () => {
+    expect(matchUrl(maps.Point, "https://example.com/map;lat;lng=2")).toEqual({
+      data: { lat: "", lng: "2" },
+      success: true,
+    });
+    expect(
+      matchUrl(maps.Required, "https://example.com/items;id;mode=a"),
+    ).toEqual({
+      issues: [{ message: "must not be empty", path: ["id"] }],
+      success: false,
+    });
+  });
+
+  it("don't match an unknown entry", () => {
+    expect(
+      matchUrl(maps.Point, "https://example.com/map;lat=1;zoom=3"),
+    ).toBeUndefined();
+    expect(
+      matchUrl(maps.Point, "https://example.com/map;latitude=1"),
+    ).toBeUndefined();
+  });
+
+  it("never span a slash", () => {
+    expect(
+      matchUrl(maps.Point, "https://example.com/map;lat=1/2"),
+    ).toBeUndefined();
+  });
+
+  it("read exploded variables as lists of repeated entries", () => {
+    expect(
+      matchUrl(maps.Filters, "https://example.com/items;tags=a;tags;tags=c"),
+    ).toEqual({ data: { tags: ["a", "", "c"] }, success: true });
   });
 });

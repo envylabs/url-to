@@ -378,12 +378,52 @@ Each call has one of three outcomes:
 The rules:
 
 - **A simple variable never spans `/`**, and there is no trailing-slash tolerance: `/items/{id}` doesn't match `/items/1/edit` or `/items/1/`.
-- **Values are lenient**: a value runs until a `/`, so raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
+- **Values are lenient**: a value runs until its operator's boundary, such as a `/` for a simple variable, so raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
 - **Literals are compared in encoded form**, so `/v/{name}-{version}` doesn't match `/v/a%2Db`.
 - **Ambiguous splits are resolved leftmost-longest**: each variable, from left to right, takes the longest text that still lets the rest match. `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
 - **The query is ignored** unless the template has a query part (see [Query matching](#query-matching)), and so is the hash unless the template has a fragment part (see [Fragments](#fragments)).
 
-URL Matching currently supports templates made of literal path text, simple single-variable expressions (`{x}`), a query part (literal query text, and query `{?x}` and continuation `{&x}` expressions), and a fragment part. Matching a Route whose template uses any other expression throws a `TypeError` naming the Route.
+### Path operators
+
+Every path operator matches, so file paths of any depth, optional segments, extensions and matrix parameters match the Routes that build them:
+
+```ts
+export const files = defineRouteSet("files", {
+  Docs: route("/docs{/sections*}"),
+  Map: route("/map{;lat,lng}"),
+  Raw: route("/files/{+path}/raw"),
+  Report: route("/reports/{id}{.format}"),
+  Size: route("/size/{width,height}"),
+});
+
+const matchFilesUrl = createUrlMatcher(files, "https://files.example.com");
+
+matchFilesUrl(files.Raw, "https://files.example.com/files/a/b/raw");
+// { success: true, data: { path: "a/b" } }
+
+matchFilesUrl(files.Report, "https://files.example.com/reports/7.tar.csv");
+// { success: true, data: { id: "7.tar", format: "csv" } }
+
+matchFilesUrl(files.Docs, "https://files.example.com/docs/guide/setup");
+// { success: true, data: { sections: ["guide", "setup"] } }
+
+matchFilesUrl(files.Size, "https://files.example.com/size/640,480");
+// { success: true, data: { width: "640", height: "480" } }
+
+matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;lng=2");
+// { success: true, data: { lat: "1.5", lng: "2" } }
+
+matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;zoom=3");
+// undefined
+```
+
+- **Several variables in a simple expression**, as in `{x,y}`, are split on `,` and filled left to right.
+- **A reserved variable (`{+x}`) may span `/`**, but never `?` or `#`.
+- **Path segment (`{/x}`), label (`{.x}`) and path-style (`{;x}`) variables are optional**, as in building. `/x{/a}{/b}` reads `/x/1` as `a: "1"`, with `b` undefined. For a template-only Route, an undefined or empty path-type variable is reported as invalid Route Parameters, as in `parseParams`.
+- **Optional expressions take text when they can**: the match that leaves the fewest variables undefined wins, and leftmost-longest decides among those. That is why `/reports/{id}{.format}` reads `7.tar.csv` with a `format`.
+- **A label value never contains `.`**, so a preceding variable keeps everything up to the last dot.
+- **Path-style entries match in template order**. A bare `;name` reads as `""`, and an entry the template doesn't name means the URL doesn't match.
+- **Exploded variables are read as lists**, never records: split on `,` for `{x*}` and `{+x*}`, on `/` for `{/x*}` and on `.` for `{.x*}`, or read from repeated entries for `{;x*}`.
 
 ### Query matching
 

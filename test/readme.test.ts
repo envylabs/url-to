@@ -434,14 +434,57 @@ describe("README: URL Matching", () => {
       ).toBeUndefined();
     });
   });
+});
 
-  it("throws for a template it can't match", () => {
-    const app = defineRouteSet("app", { File: route("/files{+path}") });
+describe("README: URL Matching, path operators", () => {
+  const files = defineRouteSet("files", {
+    Docs: route("/docs{/sections*}"),
+    Map: route("/map{;lat,lng}"),
+    Raw: route("/files/{+path}/raw"),
+    Report: route("/reports/{id}{.format}"),
+    Size: route("/size/{width,height}"),
+  });
+  const matchFilesUrl = createUrlMatcher(files, "https://files.example.com");
+
+  it("matches every path operator", () => {
+    expect(
+      matchFilesUrl(files.Raw, "https://files.example.com/files/a/b/raw"),
+    ).toEqual({ data: { path: "a/b" }, success: true });
+    expect(
+      matchFilesUrl(
+        files.Report,
+        "https://files.example.com/reports/7.tar.csv",
+      ),
+    ).toEqual({ data: { format: "csv", id: "7.tar" }, success: true });
+    expect(
+      matchFilesUrl(files.Docs, "https://files.example.com/docs/guide/setup"),
+    ).toEqual({ data: { sections: ["guide", "setup"] }, success: true });
+    expect(
+      matchFilesUrl(files.Size, "https://files.example.com/size/640,480"),
+    ).toEqual({ data: { height: "480", width: "640" }, success: true });
+    expect(
+      matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;lng=2"),
+    ).toEqual({ data: { lat: "1.5", lng: "2" }, success: true });
+    expect(
+      matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;zoom=3"),
+    ).toBeUndefined();
+  });
+
+  it("treats path segment variables as optional", () => {
+    const app = defineRouteSet("app", {
+      Pair: route("/x{/a}{/b}", {
+        params: z.object({
+          a: z.string().optional(),
+          b: z.string().optional(),
+        }),
+      }),
+    });
     const matchUrl = createUrlMatcher(app, "https://example.com");
 
-    expect(() => matchUrl(app.File, "https://example.com/files/a")).toThrow(
-      TypeError,
-    );
+    expect(matchUrl(app.Pair, "https://example.com/x/1")).toEqual({
+      data: { a: "1" },
+      success: true,
+    });
   });
 });
 
