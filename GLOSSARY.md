@@ -24,6 +24,10 @@ _Avoid_: Pages, Route table, Site
 The scheme, host, and port a Route Set is served from, e.g. `https://www.example.com`.
 _Avoid_: Base URL, Domain, Host, Site URL
 
+**URL Matching**:
+Checking a whole URL against a Route and an Origin. The URL either matches, yielding the Route's validated Route Parameters; fits the Route's template but carries invalid Route Parameters; or doesn't match at all. Distinct from reverse parsing, which validates Route Parameters already extracted by something else.
+_Avoid_: Recognition, URL parsing, Reverse routing
+
 **Next route pattern**:
 A Next.js file-system route, written with bracketed segments, e.g. `/items/[itemId]`. It is distinct from a Route, which may be bound to one.
 _Avoid_: Next route (unqualified), Page route
