@@ -1,5 +1,11 @@
-import { encode, parseTemplate, type TemplatePart } from "./engine.js";
+import {
+  encode,
+  parseTemplate,
+  type TemplateElement,
+  type TemplateVariable,
+} from "./engine.js";
 import { operators, type OperatorSpec } from "./operators.js";
+import type { Operator } from "./types.js";
 
 /**
  * Values read from a URL, keyed by variable name and percent-decoded: a
@@ -8,26 +14,6 @@ import { operators, type OperatorSpec } from "./operators.js";
 export type MatchedValues = Readonly<
   Record<string, readonly string[] | string>
 >;
-
-/**
- * One way an expression can match the path at a given position: where its
- * text ends, the values it reads, and how many of its variables it leaves
- * undefined.
- */
-export interface PathCandidate {
-  readonly end: number;
-  readonly skipped?: number;
-  readonly values: MatchedValues;
-}
-
-/**
- * Lists the ways an expression can match the path from `start`, in order of
- * preference. Yielding longer matches first gives leftmost-longest matching.
- */
-export type PathExpressionMatcher = (
-  path: string,
-  start: number,
-) => Iterable<PathCandidate>;
 
 /**
  * A template compiled for URL Matching: a function that reads a URL's
@@ -42,50 +28,96 @@ export type TemplateMatcher =
     }
   | { readonly reason: string; readonly supported: false };
 
-type Expression = Extract<TemplatePart, { kind: "expression" }>;
+type Expression = Extract<TemplateElement, { kind: "expression" }>;
 
 /**
- * Compiles a path-part expression for one operator, or returns why it can't
- * be matched.
+ * One way an expression can match the text at a given position: where it
+ * ends, the values it reads, and how many of its variables it leaves
+ * undefined.
  */
-type PathExpressionCompiler = (
-  expression: Expression,
-) => PathExpressionMatcher | Unsupported;
+interface ExpressionCandidate {
+  readonly end: number;
+  readonly skipped: number;
+  readonly values: MatchedValues;
+}
 
-type PathToken =
-  | { readonly kind: "expression"; readonly match: PathExpressionMatcher }
+/** Compiles a path or fragment expression for one operator. */
+type ExpressionCompiler = (expression: Expression) => ExpressionMatcher;
+
+/**
+ * Lists the ways an expression can match the text from `start`, in order of
+ * preference. Yielding longer matches first gives leftmost-longest matching.
+ */
+type ExpressionMatcher = (
+  text: string,
+  start: number,
+) => Iterable<ExpressionCandidate>;
+
+/** Path or fragment text, compiled: encoded literal text, or an expression. */
+type MatchToken =
+  | { readonly kind: "expression"; readonly match: ExpressionMatcher }
   | { readonly kind: "literal"; readonly text: string };
 
+/**
+ * The URL part an operator's expressions belong to, and how a path or
+ * fragment expression is compiled. Query expressions are read by key, so
+ * they have no compiler.
+ */
+interface OperatorMatching {
+  readonly compile?: ExpressionCompiler;
+  readonly part: UrlPart;
+}
+
 /** Reads one part of a URL, or `undefined` when it doesn't fit. */
-type SectionMatcher = (url: URL) => MatchedValues | undefined;
+type PartMatcher = (url: URL) => MatchedValues | undefined;
 
 /**
  * A template split into its path, query and fragment parts. Literal text
  * after `?` belongs to the query part, and after `#` to the fragment part.
  */
-interface TemplateSections {
-  readonly fragment: readonly TemplatePart[];
-  readonly path: readonly TemplatePart[];
-  readonly query: readonly TemplatePart[];
-}
+type TemplateParts = Readonly<Record<UrlPart, readonly TemplateElement[]>>;
 
 interface Unsupported {
   readonly reason: string;
 }
 
+/** A URL's parts, which a template's elements are split into. */
+type UrlPart = "fragment" | "path" | "query";
+
+/** One value a variable can read, and where its text ends. */
+interface ValueCandidate<
+  Value extends readonly string[] | string = readonly string[] | string,
+> {
+  readonly end: number;
+  readonly value: Value;
+}
+
 /**
- * Path-part expressions, keyed by operator character. An operator without an
- * entry can't be matched.
+ * Each operator's URL part and expression compiler, keyed by operator
+ * character. `ExpressionPart` in `./types.ts` reads the parts from here.
  */
-const pathExpressionCompilers: Readonly<
-  Record<string, PathExpressionCompiler | undefined>
-> = {
-  "": compileSimple,
-  ";": compilePathStyle,
-  ".": compileLabel,
-  "/": compileSegments,
-  "+": compileReserved,
-};
+export const operatorMatching = {
+  /** `{x}`, `{x,y}` and `{x*}`: comma-separated values without `/`. */
+  "": { compile: compileUnnamed("/"), part: "path" },
+  ";": { compile: compilePathStyle, part: "path" },
+  "?": { part: "query" },
+  /**
+   * `{.x}` and `{.x*}`: optional `.`-prefixed values. A value never contains
+   * `.`, so a preceding variable keeps everything up to the last dot.
+   */
+  ".": { compile: compileUnnamed("/."), part: "path" },
+  /** `{/x}` and `{/x*}`: optional `/`-prefixed segments. */
+  "/": { compile: compileUnnamed("/"), part: "path" },
+  "&": { part: "query" },
+  /** `{#x}`: the hash. */
+  "#": { compile: compileFragmentExpression, part: "fragment" },
+  /** `{+x}`: like `{x}`, but values may contain `/`. */
+  "+": { compile: compileUnnamed(""), part: "path" },
+} as const satisfies Readonly<Record<Operator, OperatorMatching>>;
+
+const matchingByCharacter: Readonly<
+  Record<string, OperatorMatching | undefined>
+> = operatorMatching;
 
 const operatorCharacterOf = new Map(
   Object.entries(operators).map(([character, spec]) => [spec, character]),
@@ -94,11 +126,7 @@ const operatorCharacterOf = new Map(
 const cache = new Map<string, TemplateMatcher>();
 
 /** The parts of a template, in the order a URL has them. */
-const sectionOrder: readonly (keyof TemplateSections)[] = [
-  "path",
-  "query",
-  "fragment",
-];
+const partOrder: readonly UrlPart[] = ["path", "query", "fragment"];
 
 /**
  * Compiles a template for URL Matching. Compiled once and cached per
@@ -110,49 +138,65 @@ export function compileTemplateMatcher(template: string): TemplateMatcher {
     return cached;
   }
 
-  const sections = splitSections(parseTemplate(template));
-  const compiled = "reason" in sections ? sections : compileSections(sections);
+  const parts = splitParts(parseTemplate(template));
+  const compiled = "reason" in parts ? parts : compileParts(parts);
   const matcher: TemplateMatcher =
     "reason" in compiled
       ? { reason: compiled.reason, supported: false }
-      : { match: (url) => matchSections(compiled, url), supported: true };
+      : { match: (url) => matchParts(compiled, url), supported: true };
   cache.set(template, matcher);
   return matcher;
 }
 
 /**
- * Splits `text` from `start` into candidate values that run until the first
- * of `stops` (or the end), longest first, percent-decoded. Candidates that
- * cut through an escape or a UTF-8 sequence are skipped.
+ * `{#x}`: `#`, then the expression's values joined by `,`. Reserved
+ * characters, including `/`, are allowed, and so is `,` in an expression's
+ * only variable. An exploded variable reads a list of one or more items.
+ * Without `#`, every variable is left undefined.
  */
-export function* valueCandidates(
-  text: string,
-  start: number,
-  stops: string,
-): Generator<{ readonly end: number; readonly value: string }> {
-  let limit = start;
-  while (limit < text.length && !stops.includes(text.charAt(limit))) {
-    limit += 1;
-  }
+function compileFragmentExpression({
+  variables,
+}: Expression): ExpressionMatcher {
+  const stops = variables.length > 1 ? "," : "";
 
-  for (let end = limit; end >= start; end -= 1) {
-    const value = decode(text.slice(start, end));
-    if (value !== undefined) {
-      yield { end, value };
+  return function* (text, start) {
+    if (text.startsWith("#", start)) {
+      const candidates = readVariables(
+        variables,
+        start + 1,
+        ({ explode }, _index, position, values) => {
+          const separator = Object.keys(values).length === 0 ? "" : ",";
+          if (!text.startsWith(separator, position)) {
+            return [];
+          }
+          const from = position + separator.length;
+          return explode
+            ? listCandidates(text, from)
+            : valueCandidates(text, from, stops);
+        },
+        () => "next",
+      );
+      for (const { end, values } of candidates) {
+        if (Object.keys(values).length > 0) {
+          yield { end, skipped: 0, values };
+        }
+      }
     }
-  }
+    yield { end: start, skipped: 0, values: {} };
+  };
 }
 
 /**
  * The fragment part: literal text, which must equal the URL's hash, and
  * `{#x}` expressions.
  */
-function compileFragment(parts: readonly TemplatePart[]): SectionMatcher {
-  const tokens: PathToken[] = parts.map((part) =>
-    part.kind === "literal"
-      ? { kind: "literal", text: encode(part.text, true) }
-      : { kind: "expression", match: fragmentExpression(part) },
-  );
+function compileFragmentPart(
+  elements: readonly TemplateElement[],
+): PartMatcher | Unsupported {
+  const tokens = compileTokens(elements);
+  if ("reason" in tokens) {
+    return tokens;
+  }
 
   return ({ hash }) =>
     decode(hash) === undefined
@@ -160,37 +204,39 @@ function compileFragment(parts: readonly TemplatePart[]): SectionMatcher {
       : matchTokens(tokens, hash, 0, 0, {}, 0);
 }
 
-/**
- * `{.x}` and `{.x*}`: optional `.`-prefixed values. A value never contains
- * `.`, so a preceding variable keeps everything up to the last dot.
- */
-function compileLabel(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "/.");
-}
-
-function compilePath(
-  parts: readonly TemplatePart[],
-): SectionMatcher | Unsupported {
-  const tokens: PathToken[] = [];
-  for (const part of parts) {
-    if (part.kind === "literal") {
-      tokens.push({ kind: "literal", text: encode(part.text, true) });
+function compileParts(
+  parts: TemplateParts,
+): readonly PartMatcher[] | Unsupported {
+  const matchers: PartMatcher[] = [];
+  for (const compiled of [
+    compilePathPart(parts.path),
+    parts.query.length === 0 ? undefined : compileQueryPart(parts.query),
+    parts.fragment.length === 0
+      ? undefined
+      : compileFragmentPart(parts.fragment),
+  ]) {
+    if (compiled === undefined) {
       continue;
     }
-
-    const character = operatorCharacterOf.get(part.operator) ?? "";
-    const compiled = pathExpressionCompilers[character]?.(part) ?? {
-      reason: `the "${character}" operator is not supported`,
-    };
     if ("reason" in compiled) {
       return compiled;
     }
-    tokens.push({ kind: "expression", match: compiled });
+    matchers.push(compiled);
+  }
+  return matchers;
+}
+
+function compilePathPart(
+  elements: readonly TemplateElement[],
+): PartMatcher | Unsupported {
+  const tokens = compileTokens(elements);
+  if ("reason" in tokens) {
+    return tokens;
   }
 
-  const variableCount = parts.reduce(
-    (count, part) =>
-      part.kind === "expression" ? count + part.variables.length : count,
+  const variableCount = elements.reduce(
+    (count, element) =>
+      element.kind === "expression" ? count + element.variables.length : count,
     0,
   );
 
@@ -215,66 +261,34 @@ function compilePath(
  * bare `;name` reads as `""`, and an exploded variable reads repeated entries
  * as a list.
  */
-function compilePathStyle({ variables }: Expression): PathExpressionMatcher {
+function compilePathStyle({ variables }: Expression): ExpressionMatcher {
   function* entry(
-    path: string,
+    text: string,
     start: number,
     name: string,
-  ): Generator<{ readonly end: number; readonly value: string }> {
+  ): Generator<ValueCandidate<string>> {
     const prefix = `;${name}`;
-    if (!path.startsWith(prefix, start)) {
+    if (!text.startsWith(prefix, start)) {
       return;
     }
     const position = start + prefix.length;
-    if (path.startsWith("=", position)) {
-      yield* valueCandidates(path, position + 1, "/;=");
+    if (text.startsWith("=", position)) {
+      yield* valueCandidates(text, position + 1, "/;=");
     } else {
       yield { end: position, value: "" };
     }
   }
 
-  function* entries(
-    path: string,
-    start: number,
-    name: string,
-  ): Generator<{ readonly end: number; readonly value: readonly string[] }> {
-    for (const { end, value } of entry(path, start, name)) {
-      for (const rest of entries(path, end, name)) {
-        yield { end: rest.end, value: [value, ...rest.value] };
-      }
-      yield { end, value: [value] };
-    }
-  }
-
-  function* fromVariable(
-    path: string,
-    index: number,
-    start: number,
-    values: MatchedValues,
-    skipped: number,
-  ): Generator<PathCandidate> {
-    const variable = variables[index];
-    if (variable === undefined) {
-      yield { end: start, skipped, values };
-      return;
-    }
-
-    const candidates = variable.explode
-      ? entries(path, start, variable.name)
-      : entry(path, start, variable.name);
-    for (const { end, value } of candidates) {
-      yield* fromVariable(
-        path,
-        index + 1,
-        end,
-        { ...values, [variable.name]: value },
-        skipped,
-      );
-    }
-    yield* fromVariable(path, index + 1, start, values, skipped + 1);
-  }
-
-  return (path, start) => fromVariable(path, 0, start, {}, 0);
+  return (text, start) =>
+    readVariables(
+      variables,
+      start,
+      ({ explode, name }, _index, position) =>
+        explode
+          ? lists(text, position, "", (from) => entry(text, from, name))
+          : entry(text, position, name),
+      () => "next",
+    );
 }
 
 /**
@@ -282,13 +296,15 @@ function compilePathStyle({ variables }: Expression): PathExpressionMatcher {
  * `{?x}` and `{&x}` variables read by key. Order doesn't matter, and unknown
  * keys are ignored.
  */
-function compileQuery(parts: readonly TemplatePart[]): SectionMatcher {
-  const variables = parts.flatMap((part) =>
-    part.kind === "expression" ? part.variables : [],
+function compileQueryPart(elements: readonly TemplateElement[]): PartMatcher {
+  const variables = elements.flatMap((element) =>
+    element.kind === "expression" ? element.variables : [],
   );
   const literalPairs = queryPairs(
-    parts
-      .map((part) => (part.kind === "literal" ? encode(part.text, true) : "&"))
+    elements
+      .map((element) =>
+        element.kind === "literal" ? encode(element.text, true) : "&",
+      )
       .join(""),
   );
   const keys = new Set([
@@ -322,106 +338,63 @@ function compileQuery(parts: readonly TemplatePart[]): SectionMatcher {
   };
 }
 
-/** `{+x}`: like `{x}`, but values may contain `/`. */
-function compileReserved(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "");
-}
-
-function compileSections(
-  sections: TemplateSections,
-): readonly SectionMatcher[] | Unsupported {
-  const matchers: SectionMatcher[] = [];
-  for (const compiled of [
-    compilePath(sections.path),
-    sections.query.length === 0 ? undefined : compileQuery(sections.query),
-    sections.fragment.length === 0
-      ? undefined
-      : compileFragment(sections.fragment),
-  ]) {
-    if (compiled === undefined) {
+/**
+ * Path or fragment elements as tokens, or why an expression's operator
+ * can't be matched there.
+ */
+function compileTokens(
+  elements: readonly TemplateElement[],
+): MatchToken[] | Unsupported {
+  const tokens: MatchToken[] = [];
+  for (const element of elements) {
+    if (element.kind === "literal") {
+      tokens.push({ kind: "literal", text: encode(element.text, true) });
       continue;
     }
-    if ("reason" in compiled) {
-      return compiled;
+
+    const character = operatorCharacterOf.get(element.operator) ?? "";
+    const compile = matchingByCharacter[character]?.compile;
+    if (!compile) {
+      return { reason: `the "${character}" operator is not supported` };
     }
-    matchers.push(compiled);
+    tokens.push({ kind: "expression", match: compile(element) });
   }
-  return matchers;
-}
-
-/** `{/x}` and `{/x*}`: optional `/`-prefixed segments. */
-function compileSegments(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "/");
-}
-
-/**
- * `{x}`, `{x,y}` and `{x*}`: comma-separated values that never contain `/`.
- */
-function compileSimple(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "/");
+  return tokens;
 }
 
 /**
- * Expressions whose values are joined by the operator's separator, without
- * names. `boundaries` are the characters no value may contain; the separator
- * is added when the expression has several variables or an exploded one.
- * Exploded variables are read as lists.
+ * Compiles expressions whose values are joined by the operator's separator,
+ * without names. `boundaries` are the characters no value may contain; the
+ * separator is added when the expression has several variables or an
+ * exploded one. Exploded variables are read as lists.
  */
-function compileUnnamed(
-  { operator, variables }: Expression,
-  boundaries: string,
-): PathExpressionMatcher {
-  const { separator } = operator;
-  const split = variables.length > 1 || variables.some((v) => v.explode);
-  const stops = split ? boundaries + separator : boundaries;
+function compileUnnamed(boundaries: string): ExpressionCompiler {
+  return ({ operator, variables }) => {
+    const { first, separator } = operator;
+    const split = variables.length > 1 || variables.some((v) => v.explode);
+    const stops = split ? boundaries + separator : boundaries;
 
-  function* items(
-    path: string,
-    start: number,
-  ): Generator<{ readonly end: number; readonly value: readonly string[] }> {
-    for (const { end, value } of valueCandidates(path, start, stops)) {
-      if (path.startsWith(separator, end)) {
-        for (const rest of items(path, end + separator.length)) {
-          yield { end: rest.end, value: [value, ...rest.value] };
-        }
-      }
-      yield { end, value: [value] };
-    }
-  }
-
-  function* fromVariable(
-    path: string,
-    index: number,
-    start: number,
-    values: MatchedValues,
-  ): Generator<PathCandidate> {
-    const variable = variables[index];
-    if (variable === undefined) {
-      yield { end: start, values };
-      return;
-    }
-
-    // Values fill variables in template order, so leaving one undefined
-    // leaves every later one undefined too.
-    const prefix = index === 0 ? operator.first : separator;
-    if (path.startsWith(prefix, start)) {
-      const position = start + prefix.length;
-      const candidates = variable.explode
-        ? items(path, position)
-        : valueCandidates(path, position, stops);
-      for (const { end, value } of candidates) {
-        yield* fromVariable(path, index + 1, end, {
-          ...values,
-          [variable.name]: value,
-        });
-      }
-    }
-    if (index > 0 || operator.first !== "") {
-      yield { end: start, skipped: variables.length - index, values };
-    }
-  }
-
-  return (path, start) => fromVariable(path, 0, start, {});
+    return (text, start) =>
+      readVariables(
+        variables,
+        start,
+        ({ explode }, index, position) => {
+          const prefix = index === 0 ? first : separator;
+          if (!text.startsWith(prefix, position)) {
+            return [];
+          }
+          const from = position + prefix.length;
+          return explode
+            ? lists(text, from, separator, (item) =>
+                valueCandidates(text, item, stops),
+              )
+            : valueCandidates(text, from, stops);
+        },
+        // Values fill variables in template order, so leaving one undefined
+        // leaves every later one undefined too.
+        (index) => (index > 0 || first !== "" ? "rest" : undefined),
+      );
+  };
 }
 
 /** Percent-decodes as UTF-8, or `undefined` for a malformed escape. */
@@ -438,55 +411,6 @@ function decodeQuery(text: string): string | undefined {
   return decode(text.replaceAll("+", " "));
 }
 
-/**
- * `{#x}`: `#`, then the expression's values joined by `,`. Reserved
- * characters, including `/`, are allowed, and so is `,` in an expression's
- * only variable. An exploded variable reads a list of one or more items.
- * Without `#`, every variable is left undefined.
- */
-function fragmentExpression({ variables }: Expression): PathExpressionMatcher {
-  const stops = variables.length > 1 ? "," : "";
-
-  function* matchVariables(
-    text: string,
-    start: number,
-    index: number,
-    values: MatchedValues,
-  ): Generator<PathCandidate> {
-    const variable = variables[index];
-    if (variable === undefined) {
-      yield { end: start, values };
-      return;
-    }
-
-    const separator = Object.keys(values).length === 0 ? "" : ",";
-    if (text.startsWith(separator, start)) {
-      const from = start + separator.length;
-      const candidates = variable.explode
-        ? listCandidates(text, from)
-        : valueCandidates(text, from, stops);
-      for (const { end, value } of candidates) {
-        yield* matchVariables(text, end, index + 1, {
-          ...values,
-          [variable.name]: value,
-        });
-      }
-    }
-    yield* matchVariables(text, start, index + 1, values);
-  }
-
-  return function* (text, start) {
-    if (text.startsWith("#", start)) {
-      for (const candidate of matchVariables(text, start + 1, 0, {})) {
-        if (Object.keys(candidate.values).length > 0) {
-          yield candidate;
-        }
-      }
-    }
-    yield { end: start, values: {} };
-  };
-}
-
 function isDefined<T>(value: T | undefined): value is T {
   return value !== undefined;
 }
@@ -498,7 +422,7 @@ function isDefined<T>(value: T | undefined): value is T {
 function* listCandidates(
   text: string,
   start: number,
-): Generator<{ readonly end: number; readonly value: readonly string[] }> {
+): Generator<ValueCandidate<readonly string[]>> {
   for (let end = text.length; end > start; end -= 1) {
     const items = text.slice(start, end).split(",").map(decode);
     if (items.every((item) => item !== undefined)) {
@@ -507,8 +431,28 @@ function* listCandidates(
   }
 }
 
-function matchSections(
-  matchers: readonly SectionMatcher[],
+/**
+ * Candidate lists of one or more items from `start`, longest first: an item
+ * that `item` reads, then, after `separator`, the rest of the list.
+ */
+function* lists(
+  text: string,
+  start: number,
+  separator: string,
+  item: (start: number) => Iterable<ValueCandidate<string>>,
+): Generator<ValueCandidate<readonly string[]>> {
+  for (const { end, value } of item(start)) {
+    if (text.startsWith(separator, end)) {
+      for (const rest of lists(text, end + separator.length, separator, item)) {
+        yield { end: rest.end, value: [value, ...rest.value] };
+      }
+    }
+    yield { end, value: [value] };
+  }
+}
+
+function matchParts(
+  matchers: readonly PartMatcher[],
   url: URL,
 ): MatchedValues | undefined {
   let values: MatchedValues | undefined = {};
@@ -523,12 +467,12 @@ function matchSections(
 }
 
 /**
- * Backtracking leftmost-longest match of `tokens[index..]` against `path`
+ * Backtracking leftmost-longest match of `tokens[index..]` against `text`
  * from `start`, leaving at most `budget` variables undefined.
  */
 function matchTokens(
-  tokens: readonly PathToken[],
-  path: string,
+  tokens: readonly MatchToken[],
+  text: string,
   index: number,
   start: number,
   values: MatchedValues,
@@ -536,14 +480,14 @@ function matchTokens(
 ): MatchedValues | undefined {
   const token = tokens[index];
   if (token === undefined) {
-    return start === path.length ? values : undefined;
+    return start === text.length ? values : undefined;
   }
 
   if (token.kind === "literal") {
-    return path.startsWith(token.text, start)
+    return text.startsWith(token.text, start)
       ? matchTokens(
           tokens,
-          path,
+          text,
           index + 1,
           start + token.text.length,
           values,
@@ -552,13 +496,13 @@ function matchTokens(
       : undefined;
   }
 
-  for (const candidate of token.match(path, start)) {
-    const remaining = budget - (candidate.skipped ?? 0);
+  for (const candidate of token.match(text, start)) {
+    const remaining = budget - candidate.skipped;
     const merged =
       remaining >= 0 ? mergeValues(values, candidate.values) : undefined;
     const matched =
       merged &&
-      matchTokens(tokens, path, index + 1, candidate.end, merged, remaining);
+      matchTokens(tokens, text, index + 1, candidate.end, merged, remaining);
     if (matched) {
       return matched;
     }
@@ -583,10 +527,15 @@ function mergeValues(
   return { ...into, ...from };
 }
 
+function partOf(operator: OperatorSpec): UrlPart {
+  const character = operatorCharacterOf.get(operator) ?? "";
+  return matchingByCharacter[character]?.part ?? "path";
+}
+
 /**
- * A query's values per key, decoded as `URLSearchParams` decodes them (`+` is
- * a space). A value with a malformed escape is `undefined`, and a pair whose
- * key has one is left out.
+ * A query's values per key. `+` is a space, as in `URLSearchParams`, but a
+ * value with a malformed escape is `undefined`, and a pair whose key has one
+ * is left out.
  */
 function queryPairs(search: string): Map<string, (string | undefined)[]> {
   const pairs = new Map<string, (string | undefined)[]>();
@@ -604,6 +553,63 @@ function queryPairs(search: string): Map<string, (string | undefined)[]> {
   return pairs;
 }
 
+/**
+ * Lists the ways an expression's variables can match `text` from `start`,
+ * filled in template order. `read` lists the values one variable can take
+ * at a position, in order of preference. `skip` says what leaving a variable
+ * undefined does: `"next"` moves on to the next variable, `"rest"` leaves
+ * every later one undefined too, and `undefined` means it can't be skipped.
+ */
+function* readVariables(
+  variables: readonly TemplateVariable[],
+  start: number,
+  read: (
+    variable: TemplateVariable,
+    index: number,
+    start: number,
+    values: MatchedValues,
+  ) => Iterable<ValueCandidate>,
+  skip: (index: number) => "next" | "rest" | undefined,
+): Generator<ExpressionCandidate> {
+  function* from(
+    index: number,
+    position: number,
+    values: MatchedValues,
+    skipped: number,
+  ): Generator<ExpressionCandidate> {
+    const variable = variables[index];
+    if (variable === undefined) {
+      yield { end: position, skipped, values };
+      return;
+    }
+
+    for (const { end, value } of read(variable, index, position, values)) {
+      yield* from(
+        index + 1,
+        end,
+        { ...values, [variable.name]: value },
+        skipped,
+      );
+    }
+    switch (skip(index)) {
+      case "next":
+        yield* from(index + 1, position, values, skipped + 1);
+        break;
+      case "rest":
+        yield {
+          end: position,
+          skipped: skipped + variables.length - index,
+          values,
+        };
+        break;
+      case undefined:
+        break;
+    }
+  }
+
+  yield* from(0, start, {}, 0);
+}
+
 /** Whether two values are both strings, or both lists, with equal content. */
 function sameValue(
   a: readonly string[] | string,
@@ -615,57 +621,50 @@ function sameValue(
   return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
-function sectionOf(operator: OperatorSpec): keyof TemplateSections {
-  const character = operatorCharacterOf.get(operator);
-  if (character === "?" || character === "&") {
-    return "query";
-  }
-  return character === "#" ? "fragment" : "path";
-}
-
 /**
  * Splits a template into its parts, or returns why they are out of order:
  * path content after a query or fragment part, or query content after a
  * fragment part.
  */
-function splitSections({
-  parts,
+function splitParts({
+  elements,
 }: {
-  readonly parts: readonly TemplatePart[];
-}): TemplateSections | Unsupported {
-  const sections: Record<keyof TemplateSections, TemplatePart[]> = {
+  readonly elements: readonly TemplateElement[];
+}): TemplateParts | Unsupported {
+  const parts: Record<UrlPart, TemplateElement[]> = {
     fragment: [],
     path: [],
     query: [],
   };
-  let current: keyof TemplateSections = "path";
-  let latest: keyof TemplateSections = "path";
+  let current: UrlPart = "path";
+  let latest: UrlPart = "path";
 
   const place = (
-    section: keyof TemplateSections,
-    part: TemplatePart,
+    part: UrlPart,
+    element: TemplateElement,
   ): undefined | Unsupported => {
-    if (sectionOrder.indexOf(section) < sectionOrder.indexOf(latest)) {
+    if (partOrder.indexOf(part) < partOrder.indexOf(latest)) {
       return {
-        reason: `its parts are out of order, with ${section} content after a ${latest} part`,
+        reason: `its parts are out of order, with ${part} content after a ${latest} part`,
       };
     }
-    latest = section;
-    sections[section].push(part);
+    latest = part;
+    parts[part].push(element);
     return undefined;
   };
 
-  for (const part of parts) {
-    if (part.kind === "expression") {
-      const outOfOrder = place(sectionOf(part.operator), part);
+  for (const element of elements) {
+    if (element.kind === "expression") {
+      const outOfOrder = place(partOf(element.operator), element);
       if (outOfOrder) {
         return outOfOrder;
       }
       continue;
     }
 
-    // Each `?` or `#` starts a new part; empty literal text is dropped.
-    for (const piece of part.text.split(/(?=[?#])/u)) {
+    // Each `?` or `#` starts a new piece. Literal text is never empty, so
+    // neither is a piece.
+    for (const piece of element.text.split(/(?=[?#])/u)) {
       if (piece.startsWith("#")) {
         current = "fragment";
       } else if (piece.startsWith("?") && current === "path") {
@@ -677,5 +676,28 @@ function splitSections({
       }
     }
   }
-  return sections;
+  return parts;
+}
+
+/**
+ * Splits `text` from `start` into candidate values that run until the first
+ * of `stops` (or the end), longest first, percent-decoded. Candidates that
+ * cut through an escape or a UTF-8 sequence are skipped.
+ */
+function* valueCandidates(
+  text: string,
+  start: number,
+  stops: string,
+): Generator<ValueCandidate<string>> {
+  let limit = start;
+  while (limit < text.length && !stops.includes(text.charAt(limit))) {
+    limit += 1;
+  }
+
+  for (let end = limit; end >= start; end -= 1) {
+    const value = decode(text.slice(start, end));
+    if (value !== undefined) {
+      yield { end, value };
+    }
+  }
 }

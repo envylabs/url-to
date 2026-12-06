@@ -7,10 +7,12 @@
  * from that union.
  */
 
+import type { operatorMatching } from "./match.js";
+
 /**
  * `unknown` when the template's parts are in URL order, or a
  * `PartOrderError` naming the first part out of order. Mirrors
- * `splitSections` in `./match.ts`. A type-erased template passes, leaving the
+ * `splitParts` in `./match.ts`. A type-erased template passes, leaving the
  * check to runtime.
  */
 export type CheckPartOrder<Template extends string> = string extends Template
@@ -72,8 +74,8 @@ export type ParseTemplate<Template extends string> =
  * message.
  */
 export interface PartOrderError<
-  Later extends Section = Section,
-  Earlier extends Section = Section,
+  Later extends UrlPart = UrlPart,
+  Earlier extends UrlPart = UrlPart,
 > {
   readonly "Route template parts are out of order": `${Later} content after a ${Earlier} part`;
 }
@@ -171,25 +173,26 @@ export type TemplateVariables<Template extends string> = Extract<
 >;
 
 /** The part a `?` in literal text starts: the query, unless already past it. */
-type AfterQuestionMark<Current extends Section> = Current extends "path"
+type AfterQuestionMark<Current extends UrlPart> = Current extends "path"
   ? "query"
   : Current;
 
 type Digit = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9";
 
-interface EarlierSections {
+interface EarlierParts {
   readonly fragment: "path" | "query";
   readonly path: never;
   readonly query: "path";
 }
 
-/** The part an expression's operator belongs to. */
-type ExpressionSection<Body extends string> =
-  Body extends `${"?" | "&"}${string}`
-    ? "query"
-    : Body extends `#${string}`
-      ? "fragment"
-      : "path";
+/**
+ * The part an expression's operator belongs to, from `operatorMatching` in
+ * `./match.ts`.
+ */
+type ExpressionPart<Body extends string> =
+  Body extends `${infer Character extends Exclude<Operator, "">}${string}`
+    ? (typeof operatorMatching)[Character]["part"]
+    : (typeof operatorMatching)[""]["part"];
 
 type IsVarchars<Chars extends string> =
   Chars extends `${infer Character}${infer Rest}`
@@ -205,9 +208,9 @@ type IsVarname<Name extends string> = Name extends `${infer Head}.${infer Tail}`
     : false
   : IsVarchars<Name>;
 /** The part literal text starts in, given the part literal text is in. */
-type LiteralFirstSection<
+type LiteralFirstPart<
   Text extends string,
-  Current extends Section,
+  Current extends UrlPart,
 > = Text extends `#${string}`
   ? "fragment"
   : Text extends `?${string}`
@@ -215,9 +218,9 @@ type LiteralFirstSection<
     : Current;
 
 /** The part literal text ends in, given the part literal text is in. */
-type LiteralLastSection<
+type LiteralLastPart<
   Text extends string,
-  Current extends Section,
+  Current extends UrlPart,
 > = Text extends `${string}#${string}`
   ? "fragment"
   : Text extends `${string}?${string}`
@@ -308,39 +311,32 @@ type ParseVarspec<
  */
 type PartOrder<
   Template extends string,
-  Current extends Section,
-  Latest extends Section,
+  Current extends UrlPart,
+  Latest extends UrlPart,
 > = Template extends `${infer Literal}{${infer Body}}${infer After}`
   ? PlaceLiteral<Literal, Current, Latest> extends infer AfterLiteral
-    ? AfterLiteral extends Section
-      ? Place<
-          ExpressionSection<Body>,
-          AfterLiteral
-        > extends infer AfterExpression
-        ? AfterExpression extends Section
-          ? PartOrder<
-              After,
-              LiteralLastSection<Literal, Current>,
-              AfterExpression
-            >
+    ? AfterLiteral extends UrlPart
+      ? Place<ExpressionPart<Body>, AfterLiteral> extends infer AfterExpression
+        ? AfterExpression extends UrlPart
+          ? PartOrder<After, LiteralLastPart<Literal, Current>, AfterExpression>
           : AfterExpression
         : never
       : AfterLiteral
     : never
-  : PlaceLiteral<Template, Current, Latest> extends Section
+  : PlaceLiteral<Template, Current, Latest> extends UrlPart
     ? unknown
     : PlaceLiteral<Template, Current, Latest>;
 
 /**
- * The furthest part seen once `Section` is placed after `Latest`, or a
+ * The furthest part seen once `Placed` is placed after `Latest`, or a
  * `PartOrderError` when it comes before it.
  */
 type Place<
-  Section_ extends Section,
-  Latest extends Section,
-> = Section_ extends EarlierSections[Latest]
-  ? PartOrderError<Section_, Latest>
-  : Section_;
+  Placed extends UrlPart,
+  Latest extends UrlPart,
+> = Placed extends EarlierParts[Latest]
+  ? PartOrderError<Placed, Latest>
+  : Placed;
 
 /**
  * The furthest part seen once literal text is placed after `Latest`, or a
@@ -348,17 +344,17 @@ type Place<
  */
 type PlaceLiteral<
   Text extends string,
-  Current extends Section,
-  Latest extends Section,
+  Current extends UrlPart,
+  Latest extends UrlPart,
 > = Text extends ""
   ? Latest
-  : Place<LiteralFirstSection<Text, Current>, Latest> extends Section
-    ? LiteralLastSection<Text, Current>
-    : Place<LiteralFirstSection<Text, Current>, Latest>;
-
-/** A template's parts, as a URL orders them. */
-type Section = "fragment" | "path" | "query";
+  : Place<LiteralFirstPart<Text, Current>, Latest> extends UrlPart
+    ? LiteralLastPart<Text, Current>
+    : Place<LiteralFirstPart<Text, Current>, Latest>;
 
 type Simplify<T> = { [Key in keyof T]: T[Key] } & {};
+
+/** A URL's parts, which a template's literals and expressions belong to. */
+type UrlPart = "fragment" | "path" | "query";
 
 type Varchar = "_" | Digit | Lowercase | Uppercase<Lowercase>;
