@@ -161,7 +161,7 @@ function compileSections(
   const matchers: SectionMatcher[] = [];
   for (const compiled of [
     compilePath(sections.path),
-    sections.query.length === 0 ? undefined : unsupportedPart("query"),
+    sections.query.length === 0 ? undefined : compileQuery(sections.query),
     sections.fragment.length === 0
       ? undefined
       : compileFragment(sections.fragment),
@@ -192,6 +192,51 @@ function compileFragment(parts: readonly TemplatePart[]): SectionMatcher {
     decode(hash) === undefined
       ? undefined
       : matchTokens(tokens, hash, 0, 0, {});
+}
+
+/**
+ * The query part: literal query pairs, which must all be present, and
+ * `{?x}` and `{&x}` variables read by key. Order doesn't matter, and unknown
+ * keys are ignored.
+ */
+function compileQuery(parts: readonly TemplatePart[]): SectionMatcher {
+  const variables = parts.flatMap((part) =>
+    part.kind === "expression" ? part.variables : [],
+  );
+  const literalPairs = queryPairs(
+    parts
+      .map((part) => (part.kind === "literal" ? encode(part.text, true) : "&"))
+      .join(""),
+  );
+  const keys = new Set([
+    ...literalPairs.keys(),
+    ...variables.map(({ name }) => name),
+  ]);
+
+  return ({ search }) => {
+    const pairs = queryPairs(search);
+    for (const key of keys) {
+      if (pairs.get(key)?.includes(undefined)) {
+        return undefined;
+      }
+    }
+    for (const [key, literalValues] of literalPairs) {
+      const found = pairs.get(key) ?? [];
+      if (!literalValues.every((value) => found.includes(value))) {
+        return undefined;
+      }
+    }
+
+    const values: Record<string, string | readonly string[]> = {};
+    for (const { explode, name } of variables) {
+      const [first, ...rest] = (pairs.get(name) ?? []).filter(isDefined);
+      if (first !== undefined) {
+        // Exploded variables are lists; a repeated key is too, as in parseParams.
+        values[name] = explode || rest.length > 0 ? [first, ...rest] : first;
+      }
+    }
+    return values;
+  };
 }
 
 /** `{x}`: one value that never contains `/`. */
@@ -352,6 +397,36 @@ function* listCandidates(
   }
 }
 
+function isDefined<T>(value: T | undefined): value is T {
+  return value !== undefined;
+}
+
+/**
+ * A query's values per key, decoded as `URLSearchParams` decodes them (`+` is
+ * a space). A value with a malformed escape is `undefined`, and a pair whose
+ * key has one is left out.
+ */
+function queryPairs(search: string): Map<string, (string | undefined)[]> {
+  const pairs = new Map<string, (string | undefined)[]>();
+  for (const pair of search.replace(/^\?/u, "").split("&")) {
+    if (pair === "") {
+      continue;
+    }
+    const separator = pair.includes("=") ? pair.indexOf("=") : pair.length;
+    const key = decodeQuery(pair.slice(0, separator));
+    if (key !== undefined) {
+      const value = decodeQuery(pair.slice(separator + 1));
+      pairs.set(key, [...(pairs.get(key) ?? []), value]);
+    }
+  }
+  return pairs;
+}
+
+/** Decodes query text, or `undefined` for a malformed escape. */
+function decodeQuery(text: string): string | undefined {
+  return decode(text.replaceAll("+", " "));
+}
+
 function sectionOf(operator: OperatorSpec): keyof TemplateSections {
   const character = operatorCharacterOf.get(operator);
   if (character === "?" || character === "&") {
@@ -389,8 +464,4 @@ function splitSections({
     }
   }
   return sections;
-}
-
-function unsupportedPart(part: string): Unsupported {
-  return { reason: `${part} parts are not supported` };
 }

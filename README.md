@@ -381,9 +381,43 @@ The rules:
 - **Values are lenient**: a value runs until a `/`, so raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
 - **Literals are compared in encoded form**, so `/v/{name}-{version}` doesn't match `/v/a%2Db`.
 - **Ambiguous splits are resolved leftmost-longest**: each variable, from left to right, takes the longest text that still lets the rest match. `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
-- **The query is ignored**, and so is the hash unless the template has a fragment part (see [Fragments](#fragments)).
+- **The query is ignored** unless the template has a query part (see [Query matching](#query-matching)), and so is the hash unless the template has a fragment part (see [Fragments](#fragments)).
 
-URL Matching currently supports templates made of literal path text, simple single-variable expressions (`{x}`), and a fragment part. Matching a Route whose template uses any other expression throws a `TypeError` naming the Route.
+URL Matching currently supports templates made of literal path text, simple single-variable expressions (`{x}`), a query part (literal query text, and query `{?x}` and continuation `{&x}` expressions), and a fragment part. Matching a Route whose template uses any other expression throws a `TypeError` naming the Route.
+
+### Query matching
+
+The query is read as a set of key/value pairs, so parameters can come in any order, and unknown ones, such as tracking parameters, are ignored:
+
+```ts
+export const app = defineRouteSet("app", {
+  Search: route("/search{?q,tags*}"),
+  Settings: route("/account.php?action=settings{&tab}"),
+});
+
+const matchUrl = createUrlMatcher(app, "https://example.com");
+
+matchUrl(
+  app.Search,
+  "https://example.com/search?utm_source=email&tags=new&q=red+lamp&tags=sale",
+);
+// { success: true, data: { q: "red lamp", tags: ["new", "sale"] } }
+
+matchUrl(
+  app.Settings,
+  "https://example.com/account.php?tab=email&action=settings",
+);
+// { success: true, data: { tab: "email" } }
+
+matchUrl(app.Settings, "https://example.com/account.php?action=profile");
+// undefined
+```
+
+- **Query and continuation variables are read by key**. A missing key leaves the variable undefined.
+- **Literal query pairs are required**: every pair in the template, such as `action=settings`, must be in the URL, in any order.
+- **Values are decoded as `URLSearchParams` decodes them**, so `+` is a space. Literal query pairs are decoded the same way.
+- **Exploded variables are read as lists** from repeated keys (`{?tags*}` reads `tags=new&tags=sale` as `["new", "sale"]`), never as records. A repeated key for a variable that isn't exploded is reported as invalid Route Parameters, as in `parseParams`.
+- **A malformed percent-escape** in a pair the template reads means the URL doesn't match. Unknown pairs are never checked.
 
 ### Fragments
 

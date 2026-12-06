@@ -259,6 +259,146 @@ describe("literal fragments", () => {
   });
 });
 
+describe("query and continuation variables", () => {
+  const search = defineRouteSet("search", {
+    Results: route("/search{?q,page}"),
+  });
+  const matchUrl = createUrlMatcher(search, "https://example.com");
+
+  it("are read by key, in any order, ignoring unknown keys", () => {
+    expect(
+      matchUrl(
+        search.Results,
+        "https://example.com/search?utm_source=email&page=2&q=lamp",
+      ),
+    ).toEqual({ data: { page: "2", q: "lamp" }, success: true });
+    expect(matchUrl(search.Results, "https://example.com/search")).toEqual({
+      data: {},
+      success: true,
+    });
+  });
+
+  it("require every literal query pair, in any order", () => {
+    const account = defineRouteSet("account", {
+      Settings: route("/account.php?action=settings&view=full{&tab}"),
+    });
+    const matchAccount = createUrlMatcher(account, "https://example.com");
+
+    expect(
+      matchAccount(
+        account.Settings,
+        "https://example.com/account.php?tab=email&view=full&action=settings",
+      ),
+    ).toEqual({ data: { tab: "email" }, success: true });
+    expect(
+      matchAccount(
+        account.Settings,
+        "https://example.com/account.php?action=settings&tab=email",
+      ),
+    ).toBeUndefined();
+    expect(
+      matchAccount(
+        account.Settings,
+        "https://example.com/account.php?action=profile&view=full",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("decode values and literal pairs as URLSearchParams does", () => {
+    const pages = defineRouteSet("pages", {
+      Find: route("/find?scope=all+items{&q}"),
+    });
+    const matchPage = createUrlMatcher(pages, "https://example.com");
+
+    expect(
+      matchPage(
+        pages.Find,
+        "https://example.com/find?q=red+lamp%21&scope=all%20items",
+      ),
+    ).toEqual({ data: { q: "red lamp!" }, success: true });
+  });
+
+  it("read an exploded variable as a list from repeated keys", () => {
+    const tagged = defineRouteSet("tagged", {
+      Search: route("/search{?q,tags*}"),
+    });
+    const matchTagged = createUrlMatcher(tagged, "https://example.com");
+
+    expect(
+      matchTagged(
+        tagged.Search,
+        "https://example.com/search?utm_source=email&tags=new&q=red+lamp&tags=sale",
+      ),
+    ).toEqual({
+      data: { q: "red lamp", tags: ["new", "sale"] },
+      success: true,
+    });
+    expect(
+      matchTagged(tagged.Search, "https://example.com/search?tags=new"),
+    ).toEqual({ data: { tags: ["new"] }, success: true });
+    expect(
+      matchTagged(tagged.Search, "https://example.com/search?tags=a,b"),
+    ).toEqual({ data: { tags: ["a,b"] }, success: true });
+  });
+
+  it.each([
+    "https://example.com/search?q=50%",
+    "https://example.com/search?q=%zz",
+    "https://example.com/search?q=%FF",
+    "https://example.com/search?q=ok&q=%C3",
+  ])("don't match with a malformed escape in a value they read: %s", (url) => {
+    expect(matchUrl(search.Results, url)).toBeUndefined();
+  });
+
+  it("ignore a malformed escape in an unknown key", () => {
+    expect(
+      matchUrl(search.Results, "https://example.com/search?ref=50%&q=lamp"),
+    ).toEqual({ data: { q: "lamp" }, success: true });
+  });
+
+  it("combine with path variables, and must agree with them", () => {
+    const matchOperator = createUrlMatcher(operators, "https://example.com");
+
+    expect(
+      matchOperator(operators.Mixed, "https://example.com/items/7?q=lamp"),
+    ).toEqual({ data: { id: "7", q: "lamp" }, success: true });
+    expect(
+      matchOperator(operators.Shared, "https://example.com/search/lamp?q=lamp"),
+    ).toEqual({ data: { q: "lamp" }, success: true });
+    expect(
+      matchOperator(operators.Shared, "https://example.com/search/lamp?q=desk"),
+    ).toBeUndefined();
+  });
+
+  it("pass only the template's variables to a schema", () => {
+    const listings = defineRouteSet("listings", {
+      List: route("/list{?page,tags*}", {
+        params: z.strictObject({
+          page: z.coerce.number().int(),
+          tags: z.array(z.string()).optional(),
+        }),
+      }),
+    });
+    const matchListing = createUrlMatcher(listings, "https://example.com");
+
+    expect(
+      matchListing(
+        listings.List,
+        "https://example.com/list?utm_source=email&page=3&tags=new",
+      ),
+    ).toEqual({ data: { page: 3, tags: ["new"] }, success: true });
+  });
+
+  it("report a repeated key for a non-exploded variable as invalid Route Parameters", () => {
+    expect(
+      matchUrl(search.Results, "https://example.com/search?q=a&q=b"),
+    ).toEqual({
+      issues: [expect.objectContaining({ path: ["q"] })],
+      success: false,
+    });
+  });
+});
+
 describe("Routes with a schema", () => {
   const matchUrl = createUrlMatcher(catalog, "https://example.com");
 
@@ -296,10 +436,7 @@ describe("unsupported templates", () => {
     ["File", operators.File],
     ["Label", operators.Label],
     ["Matrix", operators.Matrix],
-    ["Mixed", operators.Mixed],
-    ["Results", operators.Results],
     ["Segments", operators.Segments],
-    ["AddressBook", operators.AddressBook],
   ] as const)(
     "throw a TypeError naming the Route and Route Set on first match: %s",
     (name, unsupported) => {

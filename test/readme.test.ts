@@ -445,6 +445,38 @@ describe("README: URL Matching", () => {
   });
 });
 
+describe("README: URL Matching, query matching", () => {
+  const app = defineRouteSet("app", {
+    Search: route("/search{?q,tags*}"),
+    Settings: route("/account.php?action=settings{&tab}"),
+  });
+  const matchUrl = createUrlMatcher(app, "https://example.com");
+
+  it("reads query variables by key, ignoring unknown keys", () => {
+    expect(
+      matchUrl(
+        app.Search,
+        "https://example.com/search?utm_source=email&tags=new&q=red+lamp&tags=sale",
+      ),
+    ).toEqual({
+      data: { q: "red lamp", tags: ["new", "sale"] },
+      success: true,
+    });
+  });
+
+  it("requires literal query pairs, in any order", () => {
+    expect(
+      matchUrl(
+        app.Settings,
+        "https://example.com/account.php?tab=email&action=settings",
+      ),
+    ).toEqual({ data: { tab: "email" }, success: true });
+    expect(
+      matchUrl(app.Settings, "https://example.com/account.php?action=profile"),
+    ).toBeUndefined();
+  });
+});
+
 describe("README: Next.js", () => {
   const web = defineNextRouteSet("web", {
     Docs: route("/docs{/slug*}"),

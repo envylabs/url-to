@@ -181,6 +181,26 @@ describe("README: URL Matching", () => {
   });
 });
 
+describe("README: URL Matching, query matching", () => {
+  it("types query variables as optional strings, or lists for exploded ones", () => {
+    const app = defineRouteSet("app", {
+      Search: route("/search{?q,tags*}"),
+    });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+    const result = matchUrl(
+      app.Search,
+      "https://example.com/search?utm_source=email&tags=new&q=red+lamp&tags=sale",
+    );
+
+    if (result?.success) {
+      expectTypeOf(result.data.q).toEqualTypeOf<string | undefined>();
+      expectTypeOf(result.data.tags).toExtend<
+        readonly string[] | string | undefined
+      >();
+    }
+  });
+});
+
 describe("README: Next.js", () => {
   const web = defineNextRouteSet("web", {
     Docs: route("/docs{/slug*}"),
