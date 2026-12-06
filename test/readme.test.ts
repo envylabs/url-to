@@ -553,6 +553,7 @@ describe("README: URL Matching, values that don't round-trip", () => {
 
 describe("README: URL Matching, templates with parts out of order", () => {
   const legacy = defineRouteSet("legacy", {
+    Find: route("/search?q={term}"),
     Item: route("/items?view=full{/id}"),
     Search: route("/search{?q}/results"),
     Section: route("/guide#{section}"),
@@ -575,6 +576,16 @@ describe("README: URL Matching, templates with parts out of order", () => {
       ),
     );
     expect(() =>
+      matchLegacyUrl(
+        erased(legacy.Find),
+        "https://legacy.example.com/search?q=lamp",
+      ),
+    ).toThrow(
+      new TypeError(
+        'Route "Find" in Route Set "legacy" can\'t be used for URL Matching: its parts are out of order, with path content after a query part',
+      ),
+    );
+    expect(() =>
       matchLegacyUrl(erased(legacy.Item), "https://legacy.example.com/items"),
     ).toThrow(/with path content after a query part$/);
     expect(() =>
@@ -591,6 +602,17 @@ describe("README: URL Matching, templates with parts out of order", () => {
     expect(pathTo(legacy.Search, { q: "lamp" })).toBe("/search?q=lamp/results");
     expect(pathTo(legacy.Item, { id: "7" })).toBe("/items?view=full/7");
     expect(pathTo(legacy.Section, { section: "setup" })).toBe("/guide#setup");
+  });
+
+  it("matches the query expression alternative", () => {
+    const search = defineRouteSet("search", { Find: route("/search{?q}") });
+    const pathTo = createPathTo(search);
+    const matchUrl = createUrlMatcher(search, "https://legacy.example.com");
+
+    expect(pathTo(search.Find, { q: "lamp" })).toBe("/search?q=lamp");
+    expect(
+      matchUrl(search.Find, "https://legacy.example.com/search?q=lamp"),
+    ).toEqual({ data: { q: "lamp" }, success: true });
   });
 });
 

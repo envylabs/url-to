@@ -337,7 +337,7 @@ In a Next.js App Router page, pass the awaited `params` and `searchParams` recor
 
 ## URL Matching
 
-Apps without a router can recognize URLs with the same Routes they build links from. `createUrlMatcher(routeSet, origin)` creates a URL matcher, called with a Route and a URL (a `string` or a `URL`):
+Apps without a router can match URLs against the same Routes they build links from. `createUrlMatcher(routeSet, origin)` creates a URL matcher, called with a Route and a URL (a `string` or a `URL`):
 
 ```ts
 import { createUrlMatcher } from "@envylabs/url-to";
@@ -382,6 +382,7 @@ URL Matching reads external URLs, which your app doesn't control. So it accepts 
 - **Values are lenient**: a value runs until its operator's boundary, such as a `/` for a simple variable, not until the first character the builder would have escaped. So raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
 - **Literals are compared in encoded form**, so `/v/{name}-{version}` doesn't match `/v/a%2Db`.
 - **Ambiguous paths are resolved, never rejected.** The match that leaves the fewest variables undefined wins. Among those, each variable, from left to right, takes the longest text that still lets the rest match (leftmost-longest). `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
+- **A variable used more than once must read equal values**, or the URL doesn't match: `/search/{q}{?q}` matches `/search/lamp?q=lamp`, but not `/search/lamp?q=desk`.
 - **Exploded variables are read as lists, never records.** A record's expansion loses the variable's name (`{?filter*}` builds `?color=red`), so it can't be told apart from unknown query parameters.
 - **The query is ignored** unless the template has a query part (see [Query matching](#query-matching)), and so is the hash unless the template has a fragment part (see [Fragments](#fragments)).
 - **A template's parts must be in order**: path, then query, then fragment (see [Templates with parts out of order](#templates-with-parts-out-of-order)).
@@ -422,7 +423,7 @@ matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;zoom=3");
 
 - **Several variables in a simple expression**, as in `{x,y}`, are split on `,` and filled left to right.
 - **A reserved variable (`{+x}`) may span `/`**, but never `?` or `#`.
-- **Path segment (`{/x}`), label (`{.x}`) and path-style (`{;x}`) variables are optional**, as in building. `/x{/a}{/b}` reads `/x/1` as `a: "1"`, with `b` undefined. For a template-only Route, an undefined or empty path-type variable is reported as invalid Route Parameters, as in `parseParams`.
+- **Path segment (`{/x}`), label (`{.x}`) and path-style (`{;x}`) variables are optional in the URL**, as in building. `/x{/a}{/b}` reads `/x/1` as `a: "1"`, with `b` undefined. A template-only Route requires every path-type variable, so that URL is reported as invalid Route Parameters (`b` "is required"), as `parseParams` reports it. A Route whose schema marks `b` optional matches, with `b` undefined. An empty path-type value is reported as invalid the same way.
 - **Optional expressions take text when they can**, because the match with the fewest undefined variables wins. That is why `/reports/{id}{.format}` reads `7.tar.csv` with a `format`, and leftmost-longest is why `id` keeps `7.tar`.
 - **A label value never contains `.`**, so a preceding variable keeps everything up to the last dot.
 - **Path-style entries match in template order**. A bare `;name` reads as `""`, and an entry the template doesn't name means the URL doesn't match.
@@ -458,9 +459,9 @@ matchUrl(app.Settings, "https://example.com/account.php?action=profile");
 
 - **Query and continuation variables are read by key**. A missing key leaves the variable undefined.
 - **Literal query pairs are required**: every pair in the template, such as `action=settings`, must be in the URL, in any order.
-- **Values are decoded as `URLSearchParams` decodes them**, so `+` is a space. Literal query pairs are decoded the same way.
+- **Values are percent-decoded, and `+` is a space**, as in `URLSearchParams`. Literal query pairs are decoded the same way.
 - **Exploded variables are read from repeated keys**: `{?tags*}` reads `tags=new&tags=sale` as `["new", "sale"]`. A repeated key for a variable that isn't exploded is reported as invalid Route Parameters, as in `parseParams`.
-- **A malformed percent-escape** in a pair the template reads means the URL doesn't match. Unknown pairs are never checked.
+- **A malformed percent-escape**, such as `?q=%ZZ` or `?q=%FF`, in a key the template reads means the URL doesn't match, though `URLSearchParams` would accept it. Unknown pairs are never checked.
 
 ### Fragments
 
@@ -528,6 +529,7 @@ A URL has its path, then its query, then its fragment. A template can be written
 
 ```ts
 const legacy = defineRouteSet("legacy", {
+  Find: route("/search?q={term}"),
   Item: route("/items?view=full{/id}"),
   Search: route("/search{?q}/results"),
   Section: route("/guide#{section}"),
@@ -537,9 +539,12 @@ const matchLegacyUrl = createUrlMatcher(legacy, "https://legacy.example.com");
 
 matchLegacyUrl(legacy.Search, "https://legacy.example.com/search/results"); // compile error: path content after a query part
 // TypeError: Route "Search" in Route Set "legacy" can't be used for URL Matching: its parts are out of order, with path content after a query part
+
+matchLegacyUrl(legacy.Find, "https://legacy.example.com/search?q=lamp"); // compile error: path content after a query part
+// TypeError: Route "Find" in Route Set "legacy" can't be used for URL Matching: its parts are out of order, with path content after a query part
 ```
 
-In `/items?view=full{/id}` and `/guide#{section}`, the expression is path-type, so it is path content even though it follows `?` or `#`.
+In `/search?q={term}`, `/items?view=full{/id}` and `/guide#{section}`, the expression is path-type, so it is path content even though it follows `?` or `#`. Write a query variable with a query expression instead: `/search{?q}` builds `/search?q=lamp` and matches it.
 
 ## Next.js
 
