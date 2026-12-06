@@ -1,4 +1,4 @@
-# URL Matching accepts what real URLs contain, and resolves ambiguity instead of rejecting it
+# URL and Path Matching accept what real URLs contain, and resolve ambiguity instead of rejecting it
 
 URL Matching checks a whole URL against a Route and an Origin, and it is built on the package's own template engine (ADR 0002), not `URLPattern`. It has three outcomes: the URL doesn't match (`undefined`), it fits the template but its Route Parameters are invalid, or it matches with validated Route Parameters. The last two use the same result shape as `parseParams`. Its first users read external URLs, which they don't control. So the rules aim to accept every URL a Route could reasonably describe, and to resolve each URL to exactly one set of Route Parameters:
 
@@ -13,11 +13,15 @@ URL Matching checks a whole URL against a Route and an Origin, and it is built o
 - **Malformed input doesn't match**: an unparseable URL, or a malformed percent-escape. An empty path value fits the template, so it is reported as invalid Route Parameters.
 - **Templates with parts out of order** (path after query or fragment, or query after fragment) are rejected for matching only, at compile time and with a `TypeError` naming the Route. Building them stays allowed, since rejecting them in `route()` would be a breaking change.
 
+Path Matching checks a path against a Route with no Origin, for an app's own middleware, service workers, or links whose Origin varies or doesn't matter. It follows every rule above except the Origin check, and it parses the path as a URL on an `http:` Origin would. So for any URL `u`, matching `u.pathname + u.search + u.hash` as a path gives the same result as matching `u` as a URL. Only root-relative strings can match: the string must start with a single `/`. An absolute URL, a protocol-relative string (`//host/x`), a relative path, or the empty string doesn't match, and neither throws. A path matcher takes no `URL` objects.
+
 ## Considered Options
 
 - **`URLPattern`**: absent from Node 22, and it has its own template language, which could drift from ours.
 - **Strict values** (accept only the characters the builder writes): this would make matching the exact inverse of building, but it rejects ordinary external URLs that leave `:`, `@` or `!` unescaped.
 - **Rejecting ambiguous templates**: this is hard to detect at the type level, and it would rule out `{id}{.format}`, which is common.
+- **Path Matching that accepts absolute URLs or `URL` objects and ignores their Origin**: convenient for middleware, but it would quietly match a URL from any host, which is what the Origin check exists to prevent. A caller with a `URL` passes its path, query and hash.
+- **A Next.js path matcher**: left out. `usePathname()` and `request.nextUrl.pathname` both exclude `basePath`, as the Next path-to does, so the plain path matcher already fits. One can be added later without a breaking change.
 - **A throwing variant and a "which Route in this Route Set matches?" helper**: left out. Invalid Route Parameters are expected with untrusted input, and overlapping Routes need a policy of their own. Either can be added later without a breaking change.
 
 ## Consequences
