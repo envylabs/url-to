@@ -415,6 +415,33 @@ describe("query and continuation variables", () => {
     ).toBeUndefined();
   });
 
+  it("must agree with path variables as lists, not just as text", () => {
+    const search = defineRouteSet("search", {
+      Exploded: route("/search{/q*}{?q*}"),
+      Mixed: route("/search/{q}{?q*}"),
+    });
+    const matchUrl = createUrlMatcher(search, "https://example.com");
+
+    expect(
+      matchUrl(
+        search.Mixed,
+        "https://example.com/search/lamp,desk?q=lamp&q=desk",
+      ),
+    ).toBeUndefined();
+    expect(
+      matchUrl(
+        search.Exploded,
+        "https://example.com/search/lamp/desk?q=lamp&q=desk",
+      ),
+    ).toEqual({ data: { q: ["lamp", "desk"] }, success: true });
+    expect(
+      matchUrl(
+        search.Exploded,
+        "https://example.com/search/lamp?q=lamp&q=desk",
+      ),
+    ).toBeUndefined();
+  });
+
   it("pass only the template's variables to a schema", () => {
     const listings = defineRouteSet("listings", {
       List: route("/list{?page,tags*}", {

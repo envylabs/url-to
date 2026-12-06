@@ -576,7 +576,7 @@ function mergeValues(
 ): MatchedValues | undefined {
   for (const [name, value] of Object.entries(from)) {
     const existing = into[name];
-    if (existing !== undefined && String(existing) !== String(value)) {
+    if (existing !== undefined && !sameValue(existing, value)) {
       return undefined;
     }
   }
@@ -602,6 +602,17 @@ function queryPairs(search: string): Map<string, (string | undefined)[]> {
     }
   }
   return pairs;
+}
+
+/** Whether two values are both strings, or both lists, with equal content. */
+function sameValue(
+  a: readonly string[] | string,
+  b: readonly string[] | string,
+): boolean {
+  if (typeof a === "string" || typeof b === "string") {
+    return a === b;
+  }
+  return a.length === b.length && a.every((item, index) => item === b[index]);
 }
 
 function sectionOf(operator: OperatorSpec): keyof TemplateSections {
