@@ -59,13 +59,13 @@ const matchUrl = createUrlMatcher(routes, ORIGIN) as (
   url: string | URL,
 ) => unknown;
 
+type Case = readonly [name: RouteName, path: string];
+
 type RouteName = {
   [Key in keyof typeof routes]: (typeof routes)[Key] extends Route
     ? Key
     : never;
 }[keyof typeof routes];
-
-type Case = readonly [name: RouteName, path: string];
 
 const cases: Record<string, readonly Case[]> = {
   "ambiguous splits": [
