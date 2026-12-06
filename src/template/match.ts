@@ -6,21 +6,8 @@ import { operators, type OperatorSpec } from "./operators.js";
  * string, or a list of strings for an exploded variable.
  */
 export type MatchedValues = Readonly<
-  Record<string, string | readonly string[]>
+  Record<string, readonly string[] | string>
 >;
-
-/**
- * A template compiled for URL Matching: a function that reads a URL's
- * values, or the reason the template can't be matched. The reason never
- * includes values.
- */
-export type TemplateMatcher =
-  | {
-      /** The URL's values, or `undefined` when it doesn't fit the template. */
-      readonly match: (url: URL) => MatchedValues | undefined;
-      readonly supported: true;
-    }
-  | { readonly reason: string; readonly supported: false };
 
 /**
  * One way an expression can match the path at a given position: where its
@@ -42,6 +29,19 @@ export type PathExpressionMatcher = (
   start: number,
 ) => Iterable<PathCandidate>;
 
+/**
+ * A template compiled for URL Matching: a function that reads a URL's
+ * values, or the reason the template can't be matched. The reason never
+ * includes values.
+ */
+export type TemplateMatcher =
+  | {
+      /** The URL's values, or `undefined` when it doesn't fit the template. */
+      readonly match: (url: URL) => MatchedValues | undefined;
+      readonly supported: true;
+    }
+  | { readonly reason: string; readonly supported: false };
+
 type Expression = Extract<TemplatePart, { kind: "expression" }>;
 
 /**
@@ -56,6 +56,9 @@ type PathToken =
   | { readonly kind: "expression"; readonly match: PathExpressionMatcher }
   | { readonly kind: "literal"; readonly text: string };
 
+/** Reads one part of a URL, or `undefined` when it doesn't fit. */
+type SectionMatcher = (url: URL) => MatchedValues | undefined;
+
 /**
  * A template split into its path, query and fragment parts. Literal text
  * after `?` belongs to the query part, and after `#` to the fragment part.
@@ -65,9 +68,6 @@ interface TemplateSections {
   readonly path: readonly TemplatePart[];
   readonly query: readonly TemplatePart[];
 }
-
-/** Reads one part of a URL, or `undefined` when it doesn't fit. */
-type SectionMatcher = (url: URL) => MatchedValues | undefined;
 
 interface Unsupported {
   readonly reason: string;
@@ -143,6 +143,31 @@ export function* valueCandidates(
   }
 }
 
+/**
+ * The fragment part: literal text, which must equal the URL's hash, and
+ * `{#x}` expressions.
+ */
+function compileFragment(parts: readonly TemplatePart[]): SectionMatcher {
+  const tokens: PathToken[] = parts.map((part) =>
+    part.kind === "literal"
+      ? { kind: "literal", text: encode(part.text, true) }
+      : { kind: "expression", match: fragmentExpression(part) },
+  );
+
+  return ({ hash }) =>
+    decode(hash) === undefined
+      ? undefined
+      : matchTokens(tokens, hash, 0, 0, {}, 0);
+}
+
+/**
+ * `{.x}` and `{.x*}`: optional `.`-prefixed values. A value never contains
+ * `.`, so a preceding variable keeps everything up to the last dot.
+ */
+function compileLabel(expression: Expression): PathExpressionMatcher {
+  return compileUnnamed(expression, "/.");
+}
+
 function compilePath(
   parts: readonly TemplatePart[],
 ): SectionMatcher | Unsupported {
@@ -183,115 +208,6 @@ function compilePath(
     }
     return undefined;
   };
-}
-
-function compileSections(
-  sections: TemplateSections,
-): readonly SectionMatcher[] | Unsupported {
-  const matchers: SectionMatcher[] = [];
-  for (const compiled of [
-    compilePath(sections.path),
-    sections.query.length === 0 ? undefined : compileQuery(sections.query),
-    sections.fragment.length === 0
-      ? undefined
-      : compileFragment(sections.fragment),
-  ]) {
-    if (compiled === undefined) {
-      continue;
-    }
-    if ("reason" in compiled) {
-      return compiled;
-    }
-    matchers.push(compiled);
-  }
-  return matchers;
-}
-
-/**
- * The fragment part: literal text, which must equal the URL's hash, and
- * `{#x}` expressions.
- */
-function compileFragment(parts: readonly TemplatePart[]): SectionMatcher {
-  const tokens: PathToken[] = parts.map((part) =>
-    part.kind === "literal"
-      ? { kind: "literal", text: encode(part.text, true) }
-      : { kind: "expression", match: fragmentExpression(part) },
-  );
-
-  return ({ hash }) =>
-    decode(hash) === undefined
-      ? undefined
-      : matchTokens(tokens, hash, 0, 0, {}, 0);
-}
-
-/**
- * The query part: literal query pairs, which must all be present, and
- * `{?x}` and `{&x}` variables read by key. Order doesn't matter, and unknown
- * keys are ignored.
- */
-function compileQuery(parts: readonly TemplatePart[]): SectionMatcher {
-  const variables = parts.flatMap((part) =>
-    part.kind === "expression" ? part.variables : [],
-  );
-  const literalPairs = queryPairs(
-    parts
-      .map((part) => (part.kind === "literal" ? encode(part.text, true) : "&"))
-      .join(""),
-  );
-  const keys = new Set([
-    ...literalPairs.keys(),
-    ...variables.map(({ name }) => name),
-  ]);
-
-  return ({ search }) => {
-    const pairs = queryPairs(search);
-    for (const key of keys) {
-      if (pairs.get(key)?.includes(undefined)) {
-        return undefined;
-      }
-    }
-    for (const [key, literalValues] of literalPairs) {
-      const found = pairs.get(key) ?? [];
-      if (!literalValues.every((value) => found.includes(value))) {
-        return undefined;
-      }
-    }
-
-    const values: Record<string, string | readonly string[]> = {};
-    for (const { explode, name } of variables) {
-      const [first, ...rest] = (pairs.get(name) ?? []).filter(isDefined);
-      if (first !== undefined) {
-        // Exploded variables are lists; a repeated key is too, as in parseParams.
-        values[name] = explode || rest.length > 0 ? [first, ...rest] : first;
-      }
-    }
-    return values;
-  };
-}
-
-/**
- * `{x}`, `{x,y}` and `{x*}`: comma-separated values that never contain `/`.
- */
-function compileSimple(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "/");
-}
-
-/** `{+x}`: like `{x}`, but values may contain `/`. */
-function compileReserved(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "");
-}
-
-/** `{/x}` and `{/x*}`: optional `/`-prefixed segments. */
-function compileSegments(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "/");
-}
-
-/**
- * `{.x}` and `{.x*}`: optional `.`-prefixed values. A value never contains
- * `.`, so a preceding variable keeps everything up to the last dot.
- */
-function compileLabel(expression: Expression): PathExpressionMatcher {
-  return compileUnnamed(expression, "/.");
 }
 
 /**
@@ -359,6 +275,90 @@ function compilePathStyle({ variables }: Expression): PathExpressionMatcher {
   }
 
   return (path, start) => fromVariable(path, 0, start, {}, 0);
+}
+
+/**
+ * The query part: literal query pairs, which must all be present, and
+ * `{?x}` and `{&x}` variables read by key. Order doesn't matter, and unknown
+ * keys are ignored.
+ */
+function compileQuery(parts: readonly TemplatePart[]): SectionMatcher {
+  const variables = parts.flatMap((part) =>
+    part.kind === "expression" ? part.variables : [],
+  );
+  const literalPairs = queryPairs(
+    parts
+      .map((part) => (part.kind === "literal" ? encode(part.text, true) : "&"))
+      .join(""),
+  );
+  const keys = new Set([
+    ...literalPairs.keys(),
+    ...variables.map(({ name }) => name),
+  ]);
+
+  return ({ search }) => {
+    const pairs = queryPairs(search);
+    for (const key of keys) {
+      if (pairs.get(key)?.includes(undefined)) {
+        return undefined;
+      }
+    }
+    for (const [key, literalValues] of literalPairs) {
+      const found = pairs.get(key) ?? [];
+      if (!literalValues.every((value) => found.includes(value))) {
+        return undefined;
+      }
+    }
+
+    const values: Record<string, readonly string[] | string> = {};
+    for (const { explode, name } of variables) {
+      const [first, ...rest] = (pairs.get(name) ?? []).filter(isDefined);
+      if (first !== undefined) {
+        // Exploded variables are lists; a repeated key is too, as in parseParams.
+        values[name] = explode || rest.length > 0 ? [first, ...rest] : first;
+      }
+    }
+    return values;
+  };
+}
+
+/** `{+x}`: like `{x}`, but values may contain `/`. */
+function compileReserved(expression: Expression): PathExpressionMatcher {
+  return compileUnnamed(expression, "");
+}
+
+function compileSections(
+  sections: TemplateSections,
+): readonly SectionMatcher[] | Unsupported {
+  const matchers: SectionMatcher[] = [];
+  for (const compiled of [
+    compilePath(sections.path),
+    sections.query.length === 0 ? undefined : compileQuery(sections.query),
+    sections.fragment.length === 0
+      ? undefined
+      : compileFragment(sections.fragment),
+  ]) {
+    if (compiled === undefined) {
+      continue;
+    }
+    if ("reason" in compiled) {
+      return compiled;
+    }
+    matchers.push(compiled);
+  }
+  return matchers;
+}
+
+/** `{/x}` and `{/x*}`: optional `/`-prefixed segments. */
+function compileSegments(expression: Expression): PathExpressionMatcher {
+  return compileUnnamed(expression, "/");
+}
+
+/**
+ * `{x}`, `{x,y}` and `{x*}`: comma-separated values that never contain `/`.
+ */
+function compileSimple(expression: Expression): PathExpressionMatcher {
+  return compileUnnamed(expression, "/");
 }
 
 /**
@@ -433,21 +433,78 @@ function decode(text: string): string | undefined {
   }
 }
 
+/** Decodes query text, or `undefined` for a malformed escape. */
+function decodeQuery(text: string): string | undefined {
+  return decode(text.replaceAll("+", " "));
+}
+
 /**
- * Merges values read from different parts of a URL, or `undefined` when a
- * variable used more than once read different values.
+ * `{#x}`: `#`, then the expression's values joined by `,`. Reserved
+ * characters, including `/`, are allowed, and so is `,` in an expression's
+ * only variable. An exploded variable reads a list of one or more items.
+ * Without `#`, every variable is left undefined.
  */
-function mergeValues(
-  into: MatchedValues,
-  from: MatchedValues,
-): MatchedValues | undefined {
-  for (const [name, value] of Object.entries(from)) {
-    const existing = into[name];
-    if (existing !== undefined && String(existing) !== String(value)) {
-      return undefined;
+function fragmentExpression({ variables }: Expression): PathExpressionMatcher {
+  const stops = variables.length > 1 ? "," : "";
+
+  function* matchVariables(
+    text: string,
+    start: number,
+    index: number,
+    values: MatchedValues,
+  ): Generator<PathCandidate> {
+    const variable = variables[index];
+    if (variable === undefined) {
+      yield { end: start, values };
+      return;
+    }
+
+    const separator = Object.keys(values).length === 0 ? "" : ",";
+    if (text.startsWith(separator, start)) {
+      const from = start + separator.length;
+      const candidates = variable.explode
+        ? listCandidates(text, from)
+        : valueCandidates(text, from, stops);
+      for (const { end, value } of candidates) {
+        yield* matchVariables(text, end, index + 1, {
+          ...values,
+          [variable.name]: value,
+        });
+      }
+    }
+    yield* matchVariables(text, start, index + 1, values);
+  }
+
+  return function* (text, start) {
+    if (text.startsWith("#", start)) {
+      for (const candidate of matchVariables(text, start + 1, 0, {})) {
+        if (Object.keys(candidate.values).length > 0) {
+          yield candidate;
+        }
+      }
+    }
+    yield { end: start, values: {} };
+  };
+}
+
+function isDefined<T>(value: T | undefined): value is T {
+  return value !== undefined;
+}
+
+/**
+ * Splits `text` from `start` into candidate non-empty lists of `,`-separated
+ * items, longest first, each item percent-decoded.
+ */
+function* listCandidates(
+  text: string,
+  start: number,
+): Generator<{ readonly end: number; readonly value: readonly string[] }> {
+  for (let end = text.length; end > start; end -= 1) {
+    const items = text.slice(start, end).split(",").map(decode);
+    if (items.every((item) => item !== undefined)) {
+      yield { end, value: items };
     }
   }
-  return { ...into, ...from };
 }
 
 function matchSections(
@@ -510,72 +567,20 @@ function matchTokens(
 }
 
 /**
- * `{#x}`: `#`, then the expression's values joined by `,`. Reserved
- * characters, including `/`, are allowed, and so is `,` in an expression's
- * only variable. An exploded variable reads a list of one or more items.
- * Without `#`, every variable is left undefined.
+ * Merges values read from different parts of a URL, or `undefined` when a
+ * variable used more than once read different values.
  */
-function fragmentExpression({ variables }: Expression): PathExpressionMatcher {
-  const stops = variables.length > 1 ? "," : "";
-
-  function* matchVariables(
-    text: string,
-    start: number,
-    index: number,
-    values: MatchedValues,
-  ): Generator<PathCandidate> {
-    const variable = variables[index];
-    if (variable === undefined) {
-      yield { end: start, values };
-      return;
-    }
-
-    const separator = Object.keys(values).length === 0 ? "" : ",";
-    if (text.startsWith(separator, start)) {
-      const from = start + separator.length;
-      const candidates = variable.explode
-        ? listCandidates(text, from)
-        : valueCandidates(text, from, stops);
-      for (const { end, value } of candidates) {
-        yield* matchVariables(text, end, index + 1, {
-          ...values,
-          [variable.name]: value,
-        });
-      }
-    }
-    yield* matchVariables(text, start, index + 1, values);
-  }
-
-  return function* (text, start) {
-    if (text.startsWith("#", start)) {
-      for (const candidate of matchVariables(text, start + 1, 0, {})) {
-        if (Object.keys(candidate.values).length > 0) {
-          yield candidate;
-        }
-      }
-    }
-    yield { end: start, values: {} };
-  };
-}
-
-/**
- * Splits `text` from `start` into candidate non-empty lists of `,`-separated
- * items, longest first, each item percent-decoded.
- */
-function* listCandidates(
-  text: string,
-  start: number,
-): Generator<{ readonly end: number; readonly value: readonly string[] }> {
-  for (let end = text.length; end > start; end -= 1) {
-    const items = text.slice(start, end).split(",").map(decode);
-    if (items.every((item) => item !== undefined)) {
-      yield { end, value: items };
+function mergeValues(
+  into: MatchedValues,
+  from: MatchedValues,
+): MatchedValues | undefined {
+  for (const [name, value] of Object.entries(from)) {
+    const existing = into[name];
+    if (existing !== undefined && String(existing) !== String(value)) {
+      return undefined;
     }
   }
-}
-
-function isDefined<T>(value: T | undefined): value is T {
-  return value !== undefined;
+  return { ...into, ...from };
 }
 
 /**
@@ -597,11 +602,6 @@ function queryPairs(search: string): Map<string, (string | undefined)[]> {
     }
   }
   return pairs;
-}
-
-/** Decodes query text, or `undefined` for a malformed escape. */
-function decodeQuery(text: string): string | undefined {
-  return decode(text.replaceAll("+", " "));
 }
 
 function sectionOf(operator: OperatorSpec): keyof TemplateSections {

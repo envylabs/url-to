@@ -83,7 +83,7 @@ export function createUrlMatcher<RouteSetName extends string>(
 }
 
 /** Parses an absolute URL, or `undefined` for anything else. */
-function toUrl(input: string | URL): URL | undefined {
+function toUrl(input: string | URL): undefined | URL {
   if (input instanceof URL) {
     return input;
   }

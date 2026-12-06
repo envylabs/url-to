@@ -16,6 +16,15 @@ export interface ParsedTemplate {
 /** A single value, turned into a string before it is escaped. */
 export type ScalarValue = boolean | number | string;
 
+/** Literal text, or an expression with its operator and variables. */
+export type TemplatePart =
+  | {
+      readonly kind: "expression";
+      readonly operator: OperatorSpec;
+      readonly variables: readonly TemplateVariable[];
+    }
+  | { readonly kind: "literal"; readonly text: string };
+
 /**
  * A value the engine can expand: a scalar, a list or an associative array
  * (record), per RFC 6570 section 2.3.
@@ -40,15 +49,6 @@ export interface TemplateVariable {
   readonly name: string;
   readonly operator: OperatorSpec;
 }
-
-/** Literal text, or an expression with its operator and variables. */
-export type TemplatePart =
-  | {
-      readonly kind: "expression";
-      readonly operator: OperatorSpec;
-      readonly variables: readonly TemplateVariable[];
-    }
-  | { readonly kind: "literal"; readonly text: string };
 
 const varnamePattern = /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/;
 

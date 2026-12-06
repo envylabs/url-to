@@ -169,7 +169,7 @@ describe("README: URL Matching", () => {
       "https://tracker.example.com/app/issues/42",
     );
 
-    expectTypeOf(result).toExtend<undefined | object>();
+    expectTypeOf(result).toExtend<object | undefined>();
     if (result === undefined) {
       expectTypeOf(result).toEqualTypeOf<undefined>();
     } else if (result.success) {
