@@ -381,9 +381,42 @@ The rules:
 - **Values are lenient**: a value runs until a `/`, so raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
 - **Literals are compared in encoded form**, so `/v/{name}-{version}` doesn't match `/v/a%2Db`.
 - **Ambiguous splits are resolved leftmost-longest**: each variable, from left to right, takes the longest text that still lets the rest match. `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
-- **The query and hash are ignored**.
+- **The query is ignored**, and so is the hash unless the template has a fragment part (see [Fragments](#fragments)).
 
-URL Matching currently supports templates made of literal path text and simple single-variable expressions (`{x}`). Matching a Route whose template uses any other expression throws a `TypeError` naming the Route.
+URL Matching currently supports templates made of literal path text, simple single-variable expressions (`{x}`), and a fragment part. Matching a Route whose template uses any other expression throws a `TypeError` naming the Route.
+
+### Fragments
+
+A template's fragment part, a `{#x}` expression or literal text after `#`, is matched against the URL's hash:
+
+```ts
+const docs = defineRouteSet("docs", {
+  Guide: route("/guide{#section}"),
+  Reviews: route("/items/{id}#reviews"),
+  Steps: route("/steps{#steps*}"),
+});
+
+const matchDocsUrl = createUrlMatcher(docs, "https://docs.example.com");
+
+matchDocsUrl(docs.Guide, "https://docs.example.com/guide#setup/install");
+// { success: true, data: { section: "setup/install" } }
+
+matchDocsUrl(docs.Guide, "https://docs.example.com/guide");
+// { success: true, data: {} }
+
+matchDocsUrl(docs.Steps, "https://docs.example.com/steps#a,b%2Cc");
+// { success: true, data: { steps: ["a", "b,c"] } }
+
+matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#reviews");
+// { success: true, data: { id: "7" } }
+
+matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#details");
+// undefined
+```
+
+- **A `{#x}` expression reads the hash**, percent-decoded. Reserved characters, including `/`, are allowed. A missing or empty hash leaves the variable undefined.
+- **An exploded `{#x*}` is read as a list**, split on `,`. With several variables, as in `{#x,y}`, values are split on `,` and filled left to right.
+- **A literal fragment must equal the hash**, compared in encoded form. A URL with any other hash, or none, doesn't match.
 
 ## Next.js
 

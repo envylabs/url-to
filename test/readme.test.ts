@@ -402,6 +402,39 @@ describe("README: URL Matching", () => {
     });
   });
 
+  describe("Fragments", () => {
+    const docs = defineRouteSet("docs", {
+      Guide: route("/guide{#section}"),
+      Reviews: route("/items/{id}#reviews"),
+      Steps: route("/steps{#steps*}"),
+    });
+    const matchDocsUrl = createUrlMatcher(docs, "https://docs.example.com");
+
+    it("reads a fragment expression from the hash", () => {
+      expect(
+        matchDocsUrl(
+          docs.Guide,
+          "https://docs.example.com/guide#setup/install",
+        ),
+      ).toEqual({ data: { section: "setup/install" }, success: true });
+      expect(
+        matchDocsUrl(docs.Guide, "https://docs.example.com/guide"),
+      ).toEqual({ data: {}, success: true });
+      expect(
+        matchDocsUrl(docs.Steps, "https://docs.example.com/steps#a,b%2Cc"),
+      ).toEqual({ data: { steps: ["a", "b,c"] }, success: true });
+    });
+
+    it("requires a literal fragment to equal the hash", () => {
+      expect(
+        matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#reviews"),
+      ).toEqual({ data: { id: "7" }, success: true });
+      expect(
+        matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#details"),
+      ).toBeUndefined();
+    });
+  });
+
   it("throws for a template it can't match", () => {
     const app = defineRouteSet("app", { File: route("/files{+path}") });
     const matchUrl = createUrlMatcher(app, "https://example.com");

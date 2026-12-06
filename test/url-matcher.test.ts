@@ -162,6 +162,103 @@ describe("ambiguous splits", () => {
   });
 });
 
+describe("fragment expressions", () => {
+  const docs = defineRouteSet("docs", {
+    Guide: route("/guide{#section}"),
+    Pair: route("/pair{#x,y}"),
+    Path: route("/path{#steps*}"),
+  });
+  const matchUrl = createUrlMatcher(docs, "https://example.com");
+
+  it("read the hash", () => {
+    expect(matchUrl(docs.Guide, "https://example.com/guide#intro")).toEqual({
+      data: { section: "intro" },
+      success: true,
+    });
+  });
+
+  it("read the hash percent-decoded, with reserved characters including a slash", () => {
+    expect(
+      matchUrl(docs.Guide, "https://example.com/guide#a/b?c#d,e:f%20g%C3%A9"),
+    ).toEqual({ data: { section: "a/b?c#d,e:f gé" }, success: true });
+    expect(matchUrl(docs.Guide, "https://example.com/guide#a b")).toEqual({
+      data: { section: "a b" },
+      success: true,
+    });
+  });
+
+  it.each(["https://example.com/guide", "https://example.com/guide#"])(
+    "leave the variable undefined for a missing or empty hash: %s",
+    (url) => {
+      expect(matchUrl(docs.Guide, url)).toEqual({ data: {}, success: true });
+    },
+  );
+
+  it.each(["https://example.com/guide#50%", "https://example.com/guide#%C3"])(
+    "don't match with a malformed escape: %s",
+    (url) => {
+      expect(matchUrl(docs.Guide, url)).toBeUndefined();
+    },
+  );
+
+  it("still match the path", () => {
+    expect(matchUrl(docs.Guide, "https://example.com/other#intro")).toBe(
+      undefined,
+    );
+  });
+
+  it("read an exploded variable as a comma-separated list", () => {
+    expect(matchUrl(docs.Path, "https://example.com/path#a,b%2Cc,d/e")).toEqual(
+      { data: { steps: ["a", "b,c", "d/e"] }, success: true },
+    );
+    expect(matchUrl(docs.Path, "https://example.com/path#a")).toEqual({
+      data: { steps: ["a"] },
+      success: true,
+    });
+    expect(matchUrl(docs.Path, "https://example.com/path")).toEqual({
+      data: {},
+      success: true,
+    });
+  });
+
+  it("split several variables on commas, filling them left to right", () => {
+    expect(matchUrl(docs.Pair, "https://example.com/pair#1,2")).toEqual({
+      data: { x: "1", y: "2" },
+      success: true,
+    });
+    expect(matchUrl(docs.Pair, "https://example.com/pair#1")).toEqual({
+      data: { x: "1" },
+      success: true,
+    });
+    expect(
+      matchUrl(docs.Pair, "https://example.com/pair#1,2,3"),
+    ).toBeUndefined();
+  });
+});
+
+describe("literal fragments", () => {
+  const docs = defineRouteSet("docs", {
+    Reviews: route("/items/{id}#reviews"),
+  });
+  const matchUrl = createUrlMatcher(docs, "https://example.com");
+
+  it("must equal the hash", () => {
+    expect(
+      matchUrl(docs.Reviews, "https://example.com/items/7#reviews"),
+    ).toEqual({ data: { id: "7" }, success: true });
+  });
+
+  it.each([
+    "https://example.com/items/7",
+    "https://example.com/items/7#",
+    "https://example.com/items/7#review",
+    "https://example.com/items/7#reviews2",
+    "https://example.com/items/7#%72eviews",
+  ])("doesn't match any other hash: %s", (url) => {
+    expect(matchUrl(docs.Reviews, url)).toBeUndefined();
+  });
+});
+
 describe("Routes with a schema", () => {
   const matchUrl = createUrlMatcher(catalog, "https://example.com");
 
@@ -201,7 +298,6 @@ describe("unsupported templates", () => {
     ["Matrix", operators.Matrix],
     ["Mixed", operators.Mixed],
     ["Results", operators.Results],
-    ["Section", operators.Section],
     ["Segments", operators.Segments],
     ["AddressBook", operators.AddressBook],
   ] as const)(

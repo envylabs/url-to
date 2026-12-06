@@ -162,7 +162,9 @@ function compileSections(
   for (const compiled of [
     compilePath(sections.path),
     sections.query.length === 0 ? undefined : unsupportedPart("query"),
-    sections.fragment.length === 0 ? undefined : unsupportedPart("fragment"),
+    sections.fragment.length === 0
+      ? undefined
+      : compileFragment(sections.fragment),
   ]) {
     if (compiled === undefined) {
       continue;
@@ -173,6 +175,23 @@ function compileSections(
     matchers.push(compiled);
   }
   return matchers;
+}
+
+/**
+ * The fragment part: literal text, which must equal the URL's hash, and
+ * `{#x}` expressions.
+ */
+function compileFragment(parts: readonly TemplatePart[]): SectionMatcher {
+  const tokens: PathToken[] = parts.map((part) =>
+    part.kind === "literal"
+      ? { kind: "literal", text: encode(part.text, true) }
+      : { kind: "expression", match: fragmentExpression(part) },
+  );
+
+  return ({ hash }) =>
+    decode(hash) === undefined
+      ? undefined
+      : matchTokens(tokens, hash, 0, 0, {});
 }
 
 /** `{x}`: one value that never contains `/`. */
@@ -266,6 +285,71 @@ function matchTokens(
     }
   }
   return undefined;
+}
+
+/**
+ * `{#x}`: `#`, then the expression's values joined by `,`. Reserved
+ * characters, including `/`, are allowed, and so is `,` in an expression's
+ * only variable. An exploded variable reads a list of one or more items.
+ * Without `#`, every variable is left undefined.
+ */
+function fragmentExpression({ variables }: Expression): PathExpressionMatcher {
+  const stops = variables.length > 1 ? "," : "";
+
+  function* matchVariables(
+    text: string,
+    start: number,
+    index: number,
+    values: MatchedValues,
+  ): Generator<PathCandidate> {
+    const variable = variables[index];
+    if (variable === undefined) {
+      yield { end: start, values };
+      return;
+    }
+
+    const separator = Object.keys(values).length === 0 ? "" : ",";
+    if (text.startsWith(separator, start)) {
+      const from = start + separator.length;
+      const candidates = variable.explode
+        ? listCandidates(text, from)
+        : valueCandidates(text, from, stops);
+      for (const { end, value } of candidates) {
+        yield* matchVariables(text, end, index + 1, {
+          ...values,
+          [variable.name]: value,
+        });
+      }
+    }
+    yield* matchVariables(text, start, index + 1, values);
+  }
+
+  return function* (text, start) {
+    if (text.startsWith("#", start)) {
+      for (const candidate of matchVariables(text, start + 1, 0, {})) {
+        if (Object.keys(candidate.values).length > 0) {
+          yield candidate;
+        }
+      }
+    }
+    yield { end: start, values: {} };
+  };
+}
+
+/**
+ * Splits `text` from `start` into candidate non-empty lists of `,`-separated
+ * items, longest first, each item percent-decoded.
+ */
+function* listCandidates(
+  text: string,
+  start: number,
+): Generator<{ readonly end: number; readonly value: readonly string[] }> {
+  for (let end = text.length; end > start; end -= 1) {
+    const items = text.slice(start, end).split(",").map(decode);
+    if (items.every((item) => item !== undefined)) {
+      yield { end, value: items };
+    }
+  }
 }
 
 function sectionOf(operator: OperatorSpec): keyof TemplateSections {
