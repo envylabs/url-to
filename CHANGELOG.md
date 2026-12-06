@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/envylabs/url-to/compare/v0.3.0...v0.4.0) (2026-12-06)
+
+
+### Features
+
+* match a path against a Route ([#43](https://github.com/envylabs/url-to/issues/43)) ([3aeda0b](https://github.com/envylabs/url-to/commit/3aeda0bc77e0ec6e74d0d26fc069bfbf9a081f06))
+
 ## [0.3.0](https://github.com/envylabs/url-to/compare/v0.2.0...v0.3.0) (2026-12-06)
 
 
