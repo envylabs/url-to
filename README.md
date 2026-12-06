@@ -582,7 +582,7 @@ matchTrackerPath(tracker.Issue, url.pathname + url.search + url.hash);
 // { success: true, data: { project: "app", number: 42 } }
 ```
 
-Path Matching agrees with URL Matching: for any URL `u`, matching `u.pathname + u.search + u.hash` as a path gives the same result as matching `u` with a URL matcher on `u`'s Origin.
+Path Matching agrees with URL Matching: for any URL `u` whose path doesn't start with `//`, matching `u.pathname + u.search + u.hash` as a path gives the same result as matching `u` with a URL matcher on `u`'s Origin.
 
 ## Next.js
 

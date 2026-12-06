@@ -212,3 +212,29 @@ describe.each(Object.entries(cases))(
     });
   },
 );
+
+describe("Path Matching disagrees with URL Matching", () => {
+  const hosts = defineRouteSet("hosts", {
+    Edit: route("/{id}/edit"),
+    Path: route("/{+path}"),
+  });
+  const matchHostPath = createPathMatcher(hosts);
+  const matchHostUrl = createUrlMatcher(hosts, ORIGIN);
+
+  it.each([
+    [hosts.Path, "//other.example.com/x"],
+    [hosts.Path, "/\\other.example.com/x"],
+    [hosts.Edit, "//edit"],
+  ] as const)(
+    "only for a URL whose path starts with `//`, which would read as a host: %#",
+    (hostRoute, path) => {
+      const url = new URL(`${ORIGIN}${path}`);
+
+      expect(url.pathname).toMatch(/^\/\//);
+      expect(matchHostUrl(hostRoute, url)).toBeDefined();
+      expect(
+        matchHostPath(hostRoute, url.pathname + url.search + url.hash),
+      ).toBeUndefined();
+    },
+  );
+});
