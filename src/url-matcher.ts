@@ -1,8 +1,8 @@
+import { matchRoute } from "./match-route.js";
 import { parseOrigin } from "./origin.js";
-import { parseParams, type ParseParamsResult } from "./parse.js";
+import type { ParseParamsResult } from "./parse.js";
 import type { Route, RouteSet } from "./route-set.js";
 import type { RouteDefinition } from "./route.js";
-import { compileTemplateMatcher } from "./template/match.js";
 import type { CheckPartOrder, PartOrderError } from "./template/types.js";
 
 /**
@@ -63,22 +63,12 @@ export function createUrlMatcher<RouteSetName extends string>(
     matchable: MatchableRoute<R>,
     input: string | URL,
   ): ParseParamsResult<R> | undefined => {
-    // A Route whose check failed at compile time is still checked below.
-    const route = matchable as R;
-    const matcher = compileTemplateMatcher(route.template);
-    if (!matcher.supported) {
-      throw new TypeError(
-        `Route ${JSON.stringify(route.name)} in Route Set ${JSON.stringify(route.routeSetName)} can't be used for URL Matching: ${matcher.reason}`,
-      );
-    }
-
+    // A Route whose check failed at compile time is still checked when matched.
     const url = toUrl(input);
-    if (url?.origin !== serializedOrigin) {
-      return undefined;
-    }
-
-    const values = matcher.match(url);
-    return values && parseParams(route, values);
+    return matchRoute(
+      matchable as R,
+      url?.origin === serializedOrigin ? url : undefined,
+    );
   };
 }
 
