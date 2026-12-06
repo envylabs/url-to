@@ -215,8 +215,8 @@ describe("README: URL Matching, query matching", () => {
 
     if (result?.success) {
       expectTypeOf(result.data.q).toEqualTypeOf<string | undefined>();
-      expectTypeOf(result.data.tags).toExtend<
-        readonly string[] | string | undefined
+      expectTypeOf(result.data.tags).toEqualTypeOf<
+        string | string[] | undefined
       >();
     }
   });

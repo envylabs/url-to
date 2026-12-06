@@ -490,6 +490,67 @@ describe("README: URL Matching, path operators", () => {
   });
 });
 
+describe("README: URL Matching, values that don't round-trip", () => {
+  const files = defineRouteSet("files", {
+    Docs: route("/docs{/sections*}"),
+    Raw: route("/files/{+path}/raw"),
+    Report: route("/reports/{id}{.format}"),
+  });
+  const matchFilesUrl = createUrlMatcher(files, "https://files.example.com");
+  const filesUrlTo = createUrlTo(files, "https://files.example.com");
+
+  it("changes reserved escapes, label values with dots, and records", () => {
+    expect(
+      matchFilesUrl(files.Raw, filesUrlTo(files.Raw, { path: "a%2Fb" })),
+    ).toEqual({ data: { path: "a/b" }, success: true });
+    expect(
+      matchFilesUrl(
+        files.Report,
+        filesUrlTo(files.Report, { format: "tar.gz", id: "7" }),
+      ),
+    ).toEqual({ data: { format: "gz", id: "7.tar" }, success: true });
+    expect(
+      matchFilesUrl(
+        files.Docs,
+        filesUrlTo(files.Docs, { sections: { lang: "en", page: "setup" } }),
+      ),
+    ).toEqual({ data: { sections: ["lang=en", "page=setup"] }, success: true });
+  });
+
+  it("gives the text after a variable to the variable before it", () => {
+    const app = defineRouteSet("app", {
+      Joined: route("/v/{name}{version}"),
+      Version: route("/v/{name}-{version}"),
+    });
+    const urlTo = createUrlTo(app, "https://example.com");
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    const url = urlTo(app.Version, { name: "a", version: "b-c" });
+    expect(url).toBe("https://example.com/v/a-b-c");
+    expect(matchUrl(app.Version, url)).toEqual({
+      data: { name: "a-b", version: "c" },
+      success: true,
+    });
+    expect(
+      matchUrl(app.Joined, urlTo(app.Joined, { name: "a", version: "b" })),
+    ).toEqual({
+      issues: [{ message: "must not be empty", path: ["version"] }],
+      success: false,
+    });
+  });
+
+  it("returns values as strings", () => {
+    const app = defineRouteSet("app", { Item: route("/items/{id}") });
+    const urlTo = createUrlTo(app, "https://example.com");
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(matchUrl(app.Item, urlTo(app.Item, { id: 7 }))).toEqual({
+      data: { id: "7" },
+      success: true,
+    });
+  });
+});
+
 describe("README: URL Matching, templates with parts out of order", () => {
   const legacy = defineRouteSet("legacy", {
     Item: route("/items?view=full{/id}"),

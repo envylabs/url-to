@@ -371,17 +371,20 @@ matchTrackerUrl(tracker.Issue, "https://tracker.example.com/app/pulls/42");
 
 Each call has one of three outcomes:
 
-- **Doesn't match**: `undefined`. The URL is on another Origin (scheme, host or port), its path doesn't fit the template, it has a malformed percent-escape, or it is a relative or unparseable string. Nothing is thrown.
+- **Doesn't match**: `undefined`. The URL is on another Origin (scheme, host or port), it doesn't fit the template, it has a malformed percent-escape in a part the template reads, or it is a relative or unparseable string. Nothing is thrown.
 - **Matches, with invalid Route Parameters**: `{ success: false, issues }`, as `parseParams` returns it. For example, `/items/` fits `/items/{id}`, but `id` is empty.
 - **Matches**: `{ success: true, data }`, as `parseParams` returns it. A schema sees only the template's variables, so tracking parameters never reach it.
 
-The rules:
+URL Matching reads external URLs, which your app doesn't control. So it accepts every URL a Route could reasonably describe, and resolves each one to exactly one set of Route Parameters, rather than rejecting templates that are ambiguous. The rules:
 
-- **A simple variable never spans `/`**, and there is no trailing-slash tolerance: `/items/{id}` doesn't match `/items/1/edit` or `/items/1/`.
-- **Values are lenient**: a value runs until its operator's boundary, such as a `/` for a simple variable, so raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
+- **The Origin must be equal**: scheme, host and port, as for `createUrlTo`.
+- **The path must fit the template exactly.** A simple variable never spans `/`, and there is no trailing-slash tolerance: `/items/{id}` doesn't match `/items/1/edit` or `/items/1/`.
+- **Values are lenient**: a value runs until its operator's boundary, such as a `/` for a simple variable, not until the first character the builder would have escaped. So raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
 - **Literals are compared in encoded form**, so `/v/{name}-{version}` doesn't match `/v/a%2Db`.
-- **Ambiguous splits are resolved leftmost-longest**: each variable, from left to right, takes the longest text that still lets the rest match. `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
+- **Ambiguous paths are resolved, never rejected.** The match that leaves the fewest variables undefined wins. Among those, each variable, from left to right, takes the longest text that still lets the rest match (leftmost-longest). `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
+- **Exploded variables are read as lists, never records.** A record's expansion loses the variable's name (`{?filter*}` builds `?color=red`), so it can't be told apart from unknown query parameters.
 - **The query is ignored** unless the template has a query part (see [Query matching](#query-matching)), and so is the hash unless the template has a fragment part (see [Fragments](#fragments)).
+- **A template's parts must be in order**: path, then query, then fragment (see [Templates with parts out of order](#templates-with-parts-out-of-order)).
 
 ### Path operators
 
@@ -420,10 +423,10 @@ matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;zoom=3");
 - **Several variables in a simple expression**, as in `{x,y}`, are split on `,` and filled left to right.
 - **A reserved variable (`{+x}`) may span `/`**, but never `?` or `#`.
 - **Path segment (`{/x}`), label (`{.x}`) and path-style (`{;x}`) variables are optional**, as in building. `/x{/a}{/b}` reads `/x/1` as `a: "1"`, with `b` undefined. For a template-only Route, an undefined or empty path-type variable is reported as invalid Route Parameters, as in `parseParams`.
-- **Optional expressions take text when they can**: the match that leaves the fewest variables undefined wins, and leftmost-longest decides among those. That is why `/reports/{id}{.format}` reads `7.tar.csv` with a `format`.
+- **Optional expressions take text when they can**, because the match with the fewest undefined variables wins. That is why `/reports/{id}{.format}` reads `7.tar.csv` with a `format`, and leftmost-longest is why `id` keeps `7.tar`.
 - **A label value never contains `.`**, so a preceding variable keeps everything up to the last dot.
 - **Path-style entries match in template order**. A bare `;name` reads as `""`, and an entry the template doesn't name means the URL doesn't match.
-- **Exploded variables are read as lists**, never records: split on `,` for `{x*}` and `{+x*}`, on `/` for `{/x*}` and on `.` for `{.x*}`, or read from repeated entries for `{;x*}`.
+- **Exploded variables are split** on `,` for `{x*}` and `{+x*}`, on `/` for `{/x*}` and on `.` for `{.x*}`, or read from repeated entries for `{;x*}`.
 
 ### Query matching
 
@@ -456,7 +459,7 @@ matchUrl(app.Settings, "https://example.com/account.php?action=profile");
 - **Query and continuation variables are read by key**. A missing key leaves the variable undefined.
 - **Literal query pairs are required**: every pair in the template, such as `action=settings`, must be in the URL, in any order.
 - **Values are decoded as `URLSearchParams` decodes them**, so `+` is a space. Literal query pairs are decoded the same way.
-- **Exploded variables are read as lists** from repeated keys (`{?tags*}` reads `tags=new&tags=sale` as `["new", "sale"]`), never as records. A repeated key for a variable that isn't exploded is reported as invalid Route Parameters, as in `parseParams`.
+- **Exploded variables are read from repeated keys**: `{?tags*}` reads `tags=new&tags=sale` as `["new", "sale"]`. A repeated key for a variable that isn't exploded is reported as invalid Route Parameters, as in `parseParams`.
 - **A malformed percent-escape** in a pair the template reads means the URL doesn't match. Unknown pairs are never checked.
 
 ### Fragments
@@ -488,9 +491,36 @@ matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#details");
 // undefined
 ```
 
-- **A `{#x}` expression reads the hash**, percent-decoded. Reserved characters, including `/`, are allowed. A missing or empty hash leaves the variable undefined.
+- **A `{#x}` expression reads the hash**, percent-decoded. Reserved characters, including `/` and `?`, are allowed. A missing or empty hash leaves the variable undefined.
 - **An exploded `{#x*}` is read as a list**, split on `,`. With several variables, as in `{#x,y}`, values are split on `,` and filled left to right.
 - **A literal fragment must equal the hash**, compared in encoded form. A URL with any other hash, or none, doesn't match.
+
+### Values that don't round-trip
+
+Matching is not an exact inverse of building. Values come back as strings, or lists of strings, unless a schema coerces them. And some values come back changed:
+
+```ts
+const filesUrlTo = createUrlTo(files, "https://files.example.com");
+
+matchFilesUrl(files.Raw, filesUrlTo(files.Raw, { path: "a%2Fb" }));
+// { success: true, data: { path: "a/b" } }
+
+matchFilesUrl(
+  files.Report,
+  filesUrlTo(files.Report, { id: "7", format: "tar.gz" }),
+);
+// { success: true, data: { id: "7.tar", format: "gz" } }
+
+matchFilesUrl(
+  files.Docs,
+  filesUrlTo(files.Docs, { sections: { lang: "en", page: "setup" } }),
+);
+// { success: true, data: { sections: ["lang=en", "page=setup"] } }
+```
+
+- **A reserved value containing `%2F` comes back with `/`.** A `{+x}` expansion keeps percent-escapes as they are, and matching decodes them.
+- **A label value containing `.` loses everything before its last dot** to the preceding variable, by leftmost-longest. The same goes for any value containing the text that follows its variable: `/v/{name}-{version}` builds `{ name: "a", version: "b-c" }` as `/v/a-b-c`, which reads back as `name: "a-b"`, `version: "c"`. Two variables with nothing between them, as in `/v/{name}{version}`, give the first one everything.
+- **Records come back as lists**, since exploded variables are never read as records.
 
 ### Templates with parts out of order
 
