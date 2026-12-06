@@ -47,8 +47,7 @@ export function createPathMatcher<RouteSetName extends string>(
     matchable: MatchableRoute<R>,
     path: string,
   ): ParseParamsResult<R> | undefined =>
-    // A Route whose check failed at compile time is still checked when matched.
-    matchRoute(matchable as R, toUrl(path));
+    matchRoute(matchable, toUrl(path), "Path Matching");
 }
 
 /**
@@ -57,8 +56,8 @@ export function createPathMatcher<RouteSetName extends string>(
  * it drops tabs and newlines, and reads `\` as `/`.
  */
 function toUrl(path: string): undefined | URL {
-  const parsed = path.replaceAll(/[\t\n\r]/g, "");
-  return path.startsWith("/") && !/^\/[/\\]/.test(parsed)
+  const withoutTabsOrNewlines = path.replaceAll(/[\t\n\r]/g, "");
+  return path.startsWith("/") && !/^\/[/\\]/.test(withoutTabsOrNewlines)
     ? new URL(path, PLACEHOLDER_ORIGIN)
     : undefined;
 }

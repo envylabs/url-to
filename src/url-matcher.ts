@@ -52,11 +52,11 @@ export function createUrlMatcher<RouteSetName extends string>(
     matchable: MatchableRoute<R>,
     input: string | URL,
   ): ParseParamsResult<R> | undefined => {
-    // A Route whose check failed at compile time is still checked when matched.
     const url = toUrl(input);
     return matchRoute(
-      matchable as R,
+      matchable,
       url?.origin === serializedOrigin ? url : undefined,
+      "URL Matching",
     );
   };
 }

@@ -164,7 +164,7 @@ describe("templates with parts out of order", () => {
     (path) => {
       expect(() => matchPath(erased, path)).toThrow(
         new TypeError(
-          'Route "QueryExpressionThenPathLiteral" in Route Set "unordered" can\'t be used for URL Matching: its parts are out of order, with path content after a query part',
+          'Route "QueryExpressionThenPathLiteral" in Route Set "unordered" can\'t be used for Path Matching: its parts are out of order, with path content after a query part',
         ),
       );
     },
