@@ -5,10 +5,12 @@ import { z } from "zod";
 import {
   createPathTo,
   createUrlMatcher,
+  createUrlTo,
   defineRouteSet,
   type Route,
   route,
   type RouteDefinition,
+  type RouteParameters,
 } from "../src/index.js";
 
 import { operators } from "./fixtures/operators.js";
@@ -262,6 +264,43 @@ describe("literal fragments", () => {
     "https://example.com/items/7#%72eviews",
   ])("doesn't match any other hash: %s", (url) => {
     expect(matchUrl(docs.Reviews, url)).toBeUndefined();
+  });
+});
+
+describe("query and fragment parts together", () => {
+  const pages = defineRouteSet("pages", {
+    Page: route("/a{?q}{#h}"),
+    Reviews: route("/items/{id}?view=full#reviews"),
+  });
+  const matchUrl = createUrlMatcher(pages, "https://example.com");
+
+  it.each([
+    ["https://example.com/a?q=1#top", { h: "top", q: "1" }],
+    ["https://example.com/a?utm_source=email&q=1#top", { h: "top", q: "1" }],
+    ["https://example.com/a?q=1", { q: "1" }],
+    ["https://example.com/a#top", { h: "top" }],
+    ["https://example.com/a", {}],
+  ])("read the query and the hash: %s", (url, data) => {
+    expect(matchUrl(pages.Page, url)).toEqual({ data, success: true });
+  });
+
+  it("read a `?` in the hash as part of the fragment, not the query", () => {
+    expect(matchUrl(pages.Page, "https://example.com/a#top?q=1")).toEqual({
+      data: { h: "top?q=1" },
+      success: true,
+    });
+  });
+
+  it("match literal query text and a literal fragment", () => {
+    expect(
+      matchUrl(pages.Reviews, "https://example.com/items/7?view=full#reviews"),
+    ).toEqual({ data: { id: "7" }, success: true });
+    expect(
+      matchUrl(pages.Reviews, "https://example.com/items/7?view=full"),
+    ).toBeUndefined();
+    expect(
+      matchUrl(pages.Reviews, "https://example.com/items/7#reviews"),
+    ).toBeUndefined();
   });
 });
 
@@ -784,5 +823,89 @@ describe("path-style expressions", () => {
     expect(
       matchUrl(maps.Filters, "https://example.com/items;tags=a;tags;tags=c"),
     ).toEqual({ data: { tags: ["a", "", "c"] }, success: true });
+  });
+});
+
+describe("round trips", () => {
+  // Widened, as `cases` checks each Route's params.
+  const buildUrl = createUrlTo(operators, "https://example.com") as (
+    route: Route,
+    params: unknown,
+  ) => string;
+  const matchUrl = createUrlMatcher(operators, "https://example.com");
+
+  // Values with characters the builder escapes, for every Route in the
+  // fixture. Each Route's values come back as they went in.
+  const cases: {
+    [Name in keyof typeof operators & string]: RouteParameters<
+      (typeof operators)[Name]
+    >[];
+  } = {
+    AddressBook: [{}, { page: "2", sort: "name desc & id" }],
+    File: [{ path: "/a b/c+d:e@f!" }],
+    Label: [{ format: "tar gz" }],
+    Matrix: [{ id: "1;2", mode: "a=b c" }],
+    Mixed: [{ id: "a/b?c" }, { id: "7", q: "red+lamp & more" }],
+    Results: [{}, { page: "1", q: "50% off #1" }],
+    Section: [{}, { section: "setup/install #2" }],
+    Segments: [{ page: "a,b", section: "é ü" }],
+    Shared: [{ q: "a b/c" }],
+  };
+
+  it.each(
+    Object.entries(cases).flatMap(([name, values]) =>
+      values.map((params) => [name, params] as const),
+    ),
+  )(
+    "match %s with the Route Parameters it was built from: %j",
+    (name, params) => {
+      const routeToMatch = operators[name as keyof typeof cases];
+      const url = buildUrl(routeToMatch, params);
+
+      expect(matchUrl(routeToMatch, url)).toEqual({
+        data: params,
+        success: true,
+      });
+    },
+  );
+});
+
+describe("values that don't round-trip", () => {
+  const lossy = defineRouteSet("lossy", {
+    Docs: route("/docs{/path*}"),
+    File: route("/files/{+path}"),
+    Report: route("/reports/{id}{.format}"),
+  });
+  const urlTo = createUrlTo(lossy, "https://example.com");
+  const matchUrl = createUrlMatcher(lossy, "https://example.com");
+
+  it("decode a reserved value's `%2F` to `/`", () => {
+    const url = urlTo(lossy.File, { path: "a%2Fb" });
+
+    expect(url).toBe("https://example.com/files/a%2Fb");
+    expect(matchUrl(lossy.File, url)).toEqual({
+      data: { path: "a/b" },
+      success: true,
+    });
+  });
+
+  it("give everything before a label value's last dot to the preceding variable", () => {
+    const url = urlTo(lossy.Report, { format: "tar.gz", id: "7" });
+
+    expect(url).toBe("https://example.com/reports/7.tar.gz");
+    expect(matchUrl(lossy.Report, url)).toEqual({
+      data: { format: "gz", id: "7.tar" },
+      success: true,
+    });
+  });
+
+  it("read a record as a list", () => {
+    const url = urlTo(lossy.Docs, { path: { a: "1", b: "2" } });
+
+    expect(url).toBe("https://example.com/docs/a=1/b=2");
+    expect(matchUrl(lossy.Docs, url)).toEqual({
+      data: { path: ["a=1", "b=2"] },
+      success: true,
+    });
   });
 });
