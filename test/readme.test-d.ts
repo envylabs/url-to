@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import {
   createPathTo,
+  createUrlMatcher,
   createUrlTo,
   defineRouteSet,
   parseParams,
@@ -146,6 +147,81 @@ describe("README: meta", () => {
     expectTypeOf(app.Orders.meta).toEqualTypeOf<{
       readonly title: "Orders";
     }>();
+  });
+});
+
+describe("README: URL Matching", () => {
+  it("types data with the schema's output, or undefined when it doesn't match", () => {
+    const tracker = defineRouteSet("tracker", {
+      Issue: route("/{project}/issues/{number}", {
+        params: z.object({
+          number: z.coerce.number().int().positive(),
+          project: z.string(),
+        }),
+      }),
+    });
+    const matchTrackerUrl = createUrlMatcher(
+      tracker,
+      "https://tracker.example.com",
+    );
+    const result = matchTrackerUrl(
+      tracker.Issue,
+      "https://tracker.example.com/app/issues/42",
+    );
+
+    expectTypeOf(result).toExtend<object | undefined>();
+    if (result === undefined) {
+      expectTypeOf(result).toEqualTypeOf<undefined>();
+    } else if (result.success) {
+      expectTypeOf(result.data).toEqualTypeOf<{
+        number: number;
+        project: string;
+      }>();
+    }
+  });
+});
+
+describe("README: URL Matching, templates with parts out of order", () => {
+  it("rejects them at compile time", () => {
+    const legacy = defineRouteSet("legacy", {
+      Find: route("/search?q={term}"),
+      Item: route("/items?view=full{/id}"),
+      Search: route("/search{?q}/results"),
+      Section: route("/guide#{section}"),
+    });
+    const matchLegacyUrl = createUrlMatcher(
+      legacy,
+      "https://legacy.example.com",
+    );
+
+    // @ts-expect-error: path content after a query part
+    matchLegacyUrl(legacy.Search, "https://legacy.example.com/search/results");
+    // @ts-expect-error: path content after a query part
+    matchLegacyUrl(legacy.Find, "https://legacy.example.com/search?q=lamp");
+    // @ts-expect-error: path content after a query part
+    matchLegacyUrl(legacy.Item, "https://legacy.example.com/items");
+    // @ts-expect-error: path content after a fragment part
+    matchLegacyUrl(legacy.Section, "https://legacy.example.com/guide");
+  });
+});
+
+describe("README: URL Matching, query matching", () => {
+  it("types query variables as optional strings, or lists for exploded ones", () => {
+    const app = defineRouteSet("app", {
+      Search: route("/search{?q,tags*}"),
+    });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+    const result = matchUrl(
+      app.Search,
+      "https://example.com/search?utm_source=email&tags=new&q=red+lamp&tags=sale",
+    );
+
+    if (result?.success) {
+      expectTypeOf(result.data.q).toEqualTypeOf<string | undefined>();
+      expectTypeOf(result.data.tags).toEqualTypeOf<
+        string | string[] | undefined
+      >();
+    }
   });
 });
 

@@ -8,13 +8,22 @@ import {
  * A template split into literal text and expressions.
  */
 export interface ParsedTemplate {
-  readonly parts: readonly TemplatePart[];
+  readonly elements: readonly TemplateElement[];
   /** Every variable in the template, in order of appearance. */
   readonly variables: readonly TemplateVariable[];
 }
 
 /** A single value, turned into a string before it is escaped. */
 export type ScalarValue = boolean | number | string;
+
+/** Literal text, or an expression with its operator and variables. */
+export type TemplateElement =
+  | {
+      readonly kind: "expression";
+      readonly operator: OperatorSpec;
+      readonly variables: readonly TemplateVariable[];
+    }
+  | { readonly kind: "literal"; readonly text: string };
 
 /**
  * A value the engine can expand: a scalar, a list or an associative array
@@ -41,14 +50,6 @@ export interface TemplateVariable {
   readonly operator: OperatorSpec;
 }
 
-type TemplatePart =
-  | {
-      readonly kind: "expression";
-      readonly operator: OperatorSpec;
-      readonly variables: readonly TemplateVariable[];
-    }
-  | { readonly kind: "literal"; readonly text: string };
-
 const varnamePattern = /^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$/;
 
 const cache = new Map<string, ParsedTemplate>();
@@ -60,11 +61,11 @@ export function expandTemplate(
   parsed: ParsedTemplate,
   values: TemplateValues,
 ): string {
-  return parsed.parts
-    .map((part) =>
-      part.kind === "literal"
-        ? encode(part.text, true)
-        : expandExpression(part.operator, part.variables, values),
+  return parsed.elements
+    .map((element) =>
+      element.kind === "literal"
+        ? encode(element.text, true)
+        : expandExpression(element.operator, element.variables, values),
     )
     .join("");
 }
@@ -80,7 +81,7 @@ export function parseTemplate(template: string): ParsedTemplate {
     return cached;
   }
 
-  const parts: TemplatePart[] = [];
+  const elements: TemplateElement[] = [];
   const variables: TemplateVariable[] = [];
   let rest = template;
 
@@ -92,7 +93,7 @@ export function parseTemplate(template: string): ParsedTemplate {
       invalid(template, 'unmatched "}"');
     }
     if (literal) {
-      parts.push({ kind: "literal", text: literal });
+      elements.push({ kind: "literal", text: literal });
     }
     if (open === -1) {
       break;
@@ -105,12 +106,12 @@ export function parseTemplate(template: string): ParsedTemplate {
     }
 
     const expression = parseExpression(template, body);
-    parts.push(expression);
+    elements.push(expression);
     variables.push(...expression.variables);
     rest = rest.slice(close + 1);
   }
 
-  const parsed = { parts, variables };
+  const parsed = { elements, variables };
   cache.set(template, parsed);
   return parsed;
 }
@@ -192,7 +193,7 @@ function isList(value: TemplateValue): value is readonly ScalarValue[] {
 function parseExpression(
   template: string,
   body: string,
-): Extract<TemplatePart, { kind: "expression" }> {
+): Extract<TemplateElement, { kind: "expression" }> {
   const operatorCharacter =
     body.length > 0 && operatorCharacters.includes(body.charAt(0))
       ? body.charAt(0)
@@ -242,7 +243,7 @@ const reservedAllowed =
  * `allowReserved` is set, in which case reserved characters and existing
  * pct-encoded triplets are kept too (as for literals and `{+x}`).
  */
-function encode(value: string, allowReserved: boolean): string {
+export function encode(value: string, allowReserved: boolean): string {
   return value.replace(
     allowReserved ? reservedAllowed : unreservedOnly,
     (run) =>

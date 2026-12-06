@@ -5,11 +5,14 @@ import { z } from "zod";
 
 import {
   createPathTo,
+  createUrlMatcher,
   createUrlTo,
   defineRouteSet,
   parseParams,
   parseParamsOrThrow,
+  type Route,
   route,
+  type RouteDefinition,
   UrlToError,
 } from "../src/index.js";
 import {
@@ -326,6 +329,322 @@ describe("README: Reverse parsing", () => {
 
   it("throws a UrlToError from the throwing variant", () => {
     expect(() => parseParamsOrThrow(app.ItemSearch, {})).toThrow(UrlToError);
+  });
+});
+
+describe("README: URL Matching", () => {
+  const tracker = defineRouteSet("tracker", {
+    Issue: route("/{project}/issues/{number}", {
+      params: z.object({
+        number: z.coerce.number().int().positive(),
+        project: z.string(),
+      }),
+    }),
+  });
+  const matchTrackerUrl = createUrlMatcher(
+    tracker,
+    "https://tracker.example.com",
+  );
+
+  it("reports each of the three outcomes", () => {
+    expect(
+      matchTrackerUrl(
+        tracker.Issue,
+        "https://tracker.example.com/app/issues/42?tab=1#top",
+      ),
+    ).toEqual({ data: { number: 42, project: "app" }, success: true });
+    expect(
+      matchTrackerUrl(
+        tracker.Issue,
+        "https://tracker.example.com/app/issues/latest",
+      ),
+    ).toEqual({
+      issues: [{ message: expect.any(String) as string, path: ["number"] }],
+      success: false,
+    });
+    expect(
+      matchTrackerUrl(
+        tracker.Issue,
+        "https://tracker.example.com/app/pulls/42",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("reports an empty value as invalid Route Parameters", () => {
+    const app = defineRouteSet("app", { Item: route("/items/{id}") });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(matchUrl(app.Item, "https://example.com/items/")).toEqual({
+      issues: [{ message: "must not be empty", path: ["id"] }],
+      success: false,
+    });
+    expect(
+      matchUrl(app.Item, "https://example.com/items/1/edit"),
+    ).toBeUndefined();
+    expect(matchUrl(app.Item, "https://example.com/items/1/")).toBeUndefined();
+  });
+
+  it("follows the documented rules", () => {
+    const app = defineRouteSet("app", {
+      Item: route("/items/{id}"),
+      Version: route("/v/{name}-{version}"),
+    });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(matchUrl(app.Item, "https://example.com/items/a:b@c!")).toEqual({
+      data: { id: "a:b@c!" },
+      success: true,
+    });
+    expect(
+      matchUrl(app.Version, "https://example.com/v/a%2Db"),
+    ).toBeUndefined();
+    expect(matchUrl(app.Version, "https://example.com/v/a-b-c")).toEqual({
+      data: { name: "a-b", version: "c" },
+      success: true,
+    });
+  });
+
+  describe("Fragments", () => {
+    const docs = defineRouteSet("docs", {
+      Guide: route("/guide{#section}"),
+      Reviews: route("/items/{id}#reviews"),
+      Steps: route("/steps{#steps*}"),
+    });
+    const matchDocsUrl = createUrlMatcher(docs, "https://docs.example.com");
+
+    it("reads a fragment expression from the hash", () => {
+      expect(
+        matchDocsUrl(
+          docs.Guide,
+          "https://docs.example.com/guide#setup/install",
+        ),
+      ).toEqual({ data: { section: "setup/install" }, success: true });
+      expect(
+        matchDocsUrl(docs.Guide, "https://docs.example.com/guide"),
+      ).toEqual({ data: {}, success: true });
+      expect(
+        matchDocsUrl(docs.Steps, "https://docs.example.com/steps#a,b%2Cc"),
+      ).toEqual({ data: { steps: ["a", "b,c"] }, success: true });
+    });
+
+    it("requires a literal fragment to equal the hash", () => {
+      expect(
+        matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#reviews"),
+      ).toEqual({ data: { id: "7" }, success: true });
+      expect(
+        matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#details"),
+      ).toBeUndefined();
+    });
+  });
+});
+
+describe("README: URL Matching, path operators", () => {
+  const files = defineRouteSet("files", {
+    Docs: route("/docs{/sections*}"),
+    Map: route("/map{;lat,lng}"),
+    Raw: route("/files/{+path}/raw"),
+    Report: route("/reports/{id}{.format}"),
+    Size: route("/size/{width,height}"),
+  });
+  const matchFilesUrl = createUrlMatcher(files, "https://files.example.com");
+
+  it("matches every path operator", () => {
+    expect(
+      matchFilesUrl(files.Raw, "https://files.example.com/files/a/b/raw"),
+    ).toEqual({ data: { path: "a/b" }, success: true });
+    expect(
+      matchFilesUrl(
+        files.Report,
+        "https://files.example.com/reports/7.tar.csv",
+      ),
+    ).toEqual({ data: { format: "csv", id: "7.tar" }, success: true });
+    expect(
+      matchFilesUrl(files.Docs, "https://files.example.com/docs/guide/setup"),
+    ).toEqual({ data: { sections: ["guide", "setup"] }, success: true });
+    expect(
+      matchFilesUrl(files.Size, "https://files.example.com/size/640,480"),
+    ).toEqual({ data: { height: "480", width: "640" }, success: true });
+    expect(
+      matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;lng=2"),
+    ).toEqual({ data: { lat: "1.5", lng: "2" }, success: true });
+    expect(
+      matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;zoom=3"),
+    ).toBeUndefined();
+  });
+
+  it("treats path segment variables as optional", () => {
+    const app = defineRouteSet("app", {
+      Pair: route("/x{/a}{/b}", {
+        params: z.object({
+          a: z.string().optional(),
+          b: z.string().optional(),
+        }),
+      }),
+    });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(matchUrl(app.Pair, "https://example.com/x/1")).toEqual({
+      data: { a: "1" },
+      success: true,
+    });
+  });
+});
+
+describe("README: URL Matching, values that don't round-trip", () => {
+  const files = defineRouteSet("files", {
+    Docs: route("/docs{/sections*}"),
+    Raw: route("/files/{+path}/raw"),
+    Report: route("/reports/{id}{.format}"),
+  });
+  const matchFilesUrl = createUrlMatcher(files, "https://files.example.com");
+  const filesUrlTo = createUrlTo(files, "https://files.example.com");
+
+  it("changes reserved escapes, label values with dots, and records", () => {
+    expect(
+      matchFilesUrl(files.Raw, filesUrlTo(files.Raw, { path: "a%2Fb" })),
+    ).toEqual({ data: { path: "a/b" }, success: true });
+    expect(
+      matchFilesUrl(
+        files.Report,
+        filesUrlTo(files.Report, { format: "tar.gz", id: "7" }),
+      ),
+    ).toEqual({ data: { format: "gz", id: "7.tar" }, success: true });
+    expect(
+      matchFilesUrl(
+        files.Docs,
+        filesUrlTo(files.Docs, { sections: { lang: "en", page: "setup" } }),
+      ),
+    ).toEqual({ data: { sections: ["lang=en", "page=setup"] }, success: true });
+  });
+
+  it("gives the text after a variable to the variable before it", () => {
+    const app = defineRouteSet("app", {
+      Joined: route("/v/{name}{version}"),
+      Version: route("/v/{name}-{version}"),
+    });
+    const urlTo = createUrlTo(app, "https://example.com");
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    const url = urlTo(app.Version, { name: "a", version: "b-c" });
+    expect(url).toBe("https://example.com/v/a-b-c");
+    expect(matchUrl(app.Version, url)).toEqual({
+      data: { name: "a-b", version: "c" },
+      success: true,
+    });
+    expect(
+      matchUrl(app.Joined, urlTo(app.Joined, { name: "a", version: "b" })),
+    ).toEqual({
+      issues: [{ message: "must not be empty", path: ["version"] }],
+      success: false,
+    });
+  });
+
+  it("returns values as strings", () => {
+    const app = defineRouteSet("app", { Item: route("/items/{id}") });
+    const urlTo = createUrlTo(app, "https://example.com");
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(matchUrl(app.Item, urlTo(app.Item, { id: 7 }))).toEqual({
+      data: { id: "7" },
+      success: true,
+    });
+  });
+});
+
+describe("README: URL Matching, templates with parts out of order", () => {
+  const legacy = defineRouteSet("legacy", {
+    Find: route("/search?q={term}"),
+    Item: route("/items?view=full{/id}"),
+    Search: route("/search{?q}/results"),
+    Section: route("/guide#{section}"),
+  });
+  // Type-erased, as a JavaScript caller would pass them.
+  const erased = (
+    definition: Route<RouteDefinition, string, "legacy">,
+  ): Route<RouteDefinition, string, "legacy"> => definition;
+  const matchLegacyUrl = createUrlMatcher(legacy, "https://legacy.example.com");
+
+  it("throws a TypeError naming the Route on first match", () => {
+    expect(() =>
+      matchLegacyUrl(
+        erased(legacy.Search),
+        "https://legacy.example.com/search/results",
+      ),
+    ).toThrow(
+      new TypeError(
+        'Route "Search" in Route Set "legacy" can\'t be used for URL Matching: its parts are out of order, with path content after a query part',
+      ),
+    );
+    expect(() =>
+      matchLegacyUrl(
+        erased(legacy.Find),
+        "https://legacy.example.com/search?q=lamp",
+      ),
+    ).toThrow(
+      new TypeError(
+        'Route "Find" in Route Set "legacy" can\'t be used for URL Matching: its parts are out of order, with path content after a query part',
+      ),
+    );
+    expect(() =>
+      matchLegacyUrl(erased(legacy.Item), "https://legacy.example.com/items"),
+    ).toThrow(/with path content after a query part$/);
+    expect(() =>
+      matchLegacyUrl(
+        erased(legacy.Section),
+        "https://legacy.example.com/guide",
+      ),
+    ).toThrow(/with path content after a fragment part$/);
+  });
+
+  it("still builds them", () => {
+    const pathTo = createPathTo(legacy);
+
+    expect(pathTo(legacy.Search, { q: "lamp" })).toBe("/search?q=lamp/results");
+    expect(pathTo(legacy.Item, { id: "7" })).toBe("/items?view=full/7");
+    expect(pathTo(legacy.Section, { section: "setup" })).toBe("/guide#setup");
+  });
+
+  it("matches the query expression alternative", () => {
+    const search = defineRouteSet("search", { Find: route("/search{?q}") });
+    const pathTo = createPathTo(search);
+    const matchUrl = createUrlMatcher(search, "https://legacy.example.com");
+
+    expect(pathTo(search.Find, { q: "lamp" })).toBe("/search?q=lamp");
+    expect(
+      matchUrl(search.Find, "https://legacy.example.com/search?q=lamp"),
+    ).toEqual({ data: { q: "lamp" }, success: true });
+  });
+});
+
+describe("README: URL Matching, query matching", () => {
+  const app = defineRouteSet("app", {
+    Search: route("/search{?q,tags*}"),
+    Settings: route("/account.php?action=settings{&tab}"),
+  });
+  const matchUrl = createUrlMatcher(app, "https://example.com");
+
+  it("reads query variables by key, ignoring unknown keys", () => {
+    expect(
+      matchUrl(
+        app.Search,
+        "https://example.com/search?utm_source=email&tags=new&q=red+lamp&tags=sale",
+      ),
+    ).toEqual({
+      data: { q: "red lamp", tags: ["new", "sale"] },
+      success: true,
+    });
+  });
+
+  it("requires literal query pairs, in any order", () => {
+    expect(
+      matchUrl(
+        app.Settings,
+        "https://example.com/account.php?tab=email&action=settings",
+      ),
+    ).toEqual({ data: { tab: "email" }, success: true });
+    expect(
+      matchUrl(app.Settings, "https://example.com/account.php?action=profile"),
+    ).toBeUndefined();
   });
 });
 

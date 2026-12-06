@@ -4,8 +4,10 @@ URL Matching checks a whole URL against a Route and an Origin, and it is built o
 
 - **The Origin must be equal** (scheme, host and port, as ADR 0003 defines them).
 - **Values are lenient**: a value runs until its operator's structural boundary (`/`, `?`, `#`, and the operator's own separator), not until the first character the builder would have escaped. `/items/{id}` matches `/items/a:b`. Only `{+x}` and `{#x}` values may contain `/`.
-- **Leftmost-longest**: each variable, from left to right, takes the longest text that still lets the rest of the URL match. `/reports/{id}{.format}` reads `/reports/7.tar.csv` as `id: "7.tar"`, `format: "csv"`.
-- **The query is a set of pairs**: unknown keys are ignored, and order doesn't matter. Literal query pairs in the template must be present. Values are decoded as `URLSearchParams` decodes them (`+` is a space), and repeated keys become a list, as in `parseParams`. A schema sees only the template's variables.
+- **Fewest undefined variables first, then leftmost-longest**: of the ways a path can match, the one that leaves the fewest variables undefined wins. Among those, each variable, from left to right, takes the longest text that still lets the rest of the URL match. `/reports/{id}{.format}` reads `/reports/7.tar.csv` as `id: "7.tar"`, `format: "csv"`. Leftmost-longest alone would give `id` all of `7.tar.csv` and leave the optional `format` undefined, so an extension would never be read; preferring fewer undefined variables gives `format` the text after the last dot, and leftmost-longest then gives `id` the rest.
+- **A variable used more than once must read equal values**, in whichever parts of the URL it appears, or the URL doesn't match. Values are compared as strings or lists, so a list never equals a string with the same text.
+- **Optional in the URL, required by the Route**: path segment, label and path-style variables may be missing from the URL, as in building. For a template-only Route, a missing path-type variable is then reported as invalid Route Parameters ("is required"), as in `parseParams`; a Route whose schema marks it optional gets `undefined`.
+- **The query is a set of pairs**: unknown keys are ignored, and order doesn't matter. Literal query pairs in the template must be present. Values are percent-decoded and `+` is a space, as in `URLSearchParams`, but a malformed escape in a key the template reads means the URL doesn't match. Repeated keys become a list, as in `parseParams`. A schema sees only the template's variables.
 - **The hash is ignored** unless the template has a fragment part.
 - **Exploded variables are read as lists, never records**: a record expansion loses the variable's name, so it can't be told apart from unknown query parameters.
 - **Malformed input doesn't match**: an unparseable URL, or a malformed percent-escape. An empty path value fits the template, so it is reported as invalid Route Parameters.
@@ -20,4 +22,8 @@ URL Matching checks a whole URL against a Route and an Origin, and it is built o
 
 ## Consequences
 
-Matching is not an exact inverse of building. Some values don't survive a round trip through building and then matching: a reserved value containing `%2F` decodes to `/`, a label value containing `.` loses everything before its last dot to the preceding variable, and records come back as lists.
+Matching is not an exact inverse of building. Values come back as strings, or lists of strings, unless a schema coerces them. And some values don't survive a round trip through building and then matching:
+
+- A reserved value containing `%2F` comes back with `/`.
+- A label value containing `.` loses everything before its last dot to the preceding variable. The same goes for any value containing the text that follows its variable: `/v/{name}-{version}` builds `{ name: "a", version: "b-c" }` as `/v/a-b-c`, which reads back as `name: "a-b"`, `version: "c"`. Two variables with nothing between them give the first one everything.
+- Records come back as lists.

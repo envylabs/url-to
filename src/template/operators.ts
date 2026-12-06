@@ -4,8 +4,9 @@
  * behavior from RFC 6570 Appendix A, plus `pathType`, which marks positions
  * where a missing or empty value would produce a broken path.
  *
- * Adding an operator means adding an entry here and its character to
- * `Operator` in `./types.ts`.
+ * Adding an operator means adding an entry here, its character to
+ * `Operator` in `./types.ts`, and its entry to `operatorMatching` in
+ * `./match.ts`.
  */
 export interface OperatorSpec {
   /** Whether reserved and pct-encoded characters are kept unescaped. */

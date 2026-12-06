@@ -24,6 +24,7 @@ The package is ESM-only, tree-shakable, and has no runtime dependencies.
 - [meta](#meta)
 - [Errors](#errors)
 - [Reverse parsing](#reverse-parsing)
+- [URL Matching](#url-matching)
 - [Next.js](#nextjs)
 - [Adopting @envylabs/url-to in an existing app](#adopting-envylabsurl-to-in-an-existing-app)
 - [API summary](#api-summary)
@@ -286,7 +287,7 @@ try {
 
 The issue messages come from your schema (or, for template-only Routes, from this package). If your schema's own messages include the input value, those messages will too.
 
-Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, or an asynchronous schema.
+Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, an asynchronous schema, or a Route whose template has [parts out of order](#templates-with-parts-out-of-order) passed to a URL matcher.
 
 ## Reverse parsing
 
@@ -333,6 +334,217 @@ parseParamsOrThrow(
 ```
 
 In a Next.js App Router page, pass the awaited `params` and `searchParams` records as they are: `parseParams(app.ItemSearch, await params, await searchParams)`. Undefined values are ignored.
+
+## URL Matching
+
+Apps without a router can match URLs against the same Routes they build links from. `createUrlMatcher(routeSet, origin)` creates a URL matcher, called with a Route and a URL (a `string` or a `URL`):
+
+```ts
+import { createUrlMatcher } from "@envylabs/url-to";
+
+export const tracker = defineRouteSet("tracker", {
+  Issue: route("/{project}/issues/{number}", {
+    params: z.object({
+      number: z.coerce.number().int().positive(),
+      project: z.string(),
+    }),
+  }),
+});
+
+const matchTrackerUrl = createUrlMatcher(
+  tracker,
+  "https://tracker.example.com",
+);
+
+matchTrackerUrl(
+  tracker.Issue,
+  "https://tracker.example.com/app/issues/42?tab=1#top",
+);
+// { success: true, data: { project: "app", number: 42 } }
+
+matchTrackerUrl(tracker.Issue, "https://tracker.example.com/app/issues/latest");
+// { success: false, issues: [{ path: ["number"], message: "..." }] }
+
+matchTrackerUrl(tracker.Issue, "https://tracker.example.com/app/pulls/42");
+// undefined
+```
+
+Each call has one of three outcomes:
+
+- **Doesn't match**: `undefined`. The URL is on another Origin (scheme, host or port), it doesn't fit the template, it has a malformed percent-escape in a part the template reads, or it is a relative or unparseable string. Nothing is thrown.
+- **Matches, with invalid Route Parameters**: `{ success: false, issues }`, as `parseParams` returns it. For example, `/items/` fits `/items/{id}`, but `id` is empty.
+- **Matches**: `{ success: true, data }`, as `parseParams` returns it. A schema sees only the template's variables, so tracking parameters never reach it.
+
+URL Matching reads external URLs, which your app doesn't control. So it accepts every URL a Route could reasonably describe, and resolves each one to exactly one set of Route Parameters, rather than rejecting templates that are ambiguous. The rules:
+
+- **The Origin must be equal**: scheme, host and port, as for `createUrlTo`.
+- **The path must fit the template exactly.** A simple variable never spans `/`, and there is no trailing-slash tolerance: `/items/{id}` doesn't match `/items/1/edit` or `/items/1/`.
+- **Values are lenient**: a value runs until its operator's boundary, such as a `/` for a simple variable, not until the first character the builder would have escaped. So raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
+- **Literals are compared in encoded form**, so `/v/{name}-{version}` doesn't match `/v/a%2Db`.
+- **Ambiguous paths are resolved, never rejected.** The match that leaves the fewest variables undefined wins. Among those, each variable, from left to right, takes the longest text that still lets the rest match (leftmost-longest). `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
+- **A variable used more than once must read equal values**, or the URL doesn't match: `/search/{q}{?q}` matches `/search/lamp?q=lamp`, but not `/search/lamp?q=desk`.
+- **Exploded variables are read as lists, never records.** A record's expansion loses the variable's name (`{?filter*}` builds `?color=red`), so it can't be told apart from unknown query parameters.
+- **The query is ignored** unless the template has a query part (see [Query matching](#query-matching)), and so is the hash unless the template has a fragment part (see [Fragments](#fragments)).
+- **A template's parts must be in order**: path, then query, then fragment (see [Templates with parts out of order](#templates-with-parts-out-of-order)).
+
+### Path operators
+
+Every path operator matches, so file paths of any depth, optional segments, extensions and matrix parameters match the Routes that build them:
+
+```ts
+export const files = defineRouteSet("files", {
+  Docs: route("/docs{/sections*}"),
+  Map: route("/map{;lat,lng}"),
+  Raw: route("/files/{+path}/raw"),
+  Report: route("/reports/{id}{.format}"),
+  Size: route("/size/{width,height}"),
+});
+
+const matchFilesUrl = createUrlMatcher(files, "https://files.example.com");
+
+matchFilesUrl(files.Raw, "https://files.example.com/files/a/b/raw");
+// { success: true, data: { path: "a/b" } }
+
+matchFilesUrl(files.Report, "https://files.example.com/reports/7.tar.csv");
+// { success: true, data: { id: "7.tar", format: "csv" } }
+
+matchFilesUrl(files.Docs, "https://files.example.com/docs/guide/setup");
+// { success: true, data: { sections: ["guide", "setup"] } }
+
+matchFilesUrl(files.Size, "https://files.example.com/size/640,480");
+// { success: true, data: { width: "640", height: "480" } }
+
+matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;lng=2");
+// { success: true, data: { lat: "1.5", lng: "2" } }
+
+matchFilesUrl(files.Map, "https://files.example.com/map;lat=1.5;zoom=3");
+// undefined
+```
+
+- **Several variables in a simple expression**, as in `{x,y}`, are split on `,` and filled left to right.
+- **A reserved variable (`{+x}`) may span `/`**, but never `?` or `#`.
+- **Path segment (`{/x}`), label (`{.x}`) and path-style (`{;x}`) variables are optional in the URL**, as in building. `/x{/a}{/b}` reads `/x/1` as `a: "1"`, with `b` undefined. A template-only Route requires every path-type variable, so that URL is reported as invalid Route Parameters (`b` "is required"), as `parseParams` reports it. A Route whose schema marks `b` optional matches, with `b` undefined. An empty path-type value is reported as invalid the same way.
+- **Optional expressions take text when they can**, because the match with the fewest undefined variables wins. That is why `/reports/{id}{.format}` reads `7.tar.csv` with a `format`, and leftmost-longest is why `id` keeps `7.tar`.
+- **A label value never contains `.`**, so a preceding variable keeps everything up to the last dot.
+- **Path-style entries match in template order**. A bare `;name` reads as `""`, and an entry the template doesn't name means the URL doesn't match.
+- **Exploded variables are split** on `,` for `{x*}` and `{+x*}`, on `/` for `{/x*}` and on `.` for `{.x*}`, or read from repeated entries for `{;x*}`.
+
+### Query matching
+
+The query is read as a set of key/value pairs, so parameters can come in any order, and unknown ones, such as tracking parameters, are ignored:
+
+```ts
+export const app = defineRouteSet("app", {
+  Search: route("/search{?q,tags*}"),
+  Settings: route("/account.php?action=settings{&tab}"),
+});
+
+const matchUrl = createUrlMatcher(app, "https://example.com");
+
+matchUrl(
+  app.Search,
+  "https://example.com/search?utm_source=email&tags=new&q=red+lamp&tags=sale",
+);
+// { success: true, data: { q: "red lamp", tags: ["new", "sale"] } }
+
+matchUrl(
+  app.Settings,
+  "https://example.com/account.php?tab=email&action=settings",
+);
+// { success: true, data: { tab: "email" } }
+
+matchUrl(app.Settings, "https://example.com/account.php?action=profile");
+// undefined
+```
+
+- **Query and continuation variables are read by key**. A missing key leaves the variable undefined.
+- **Literal query pairs are required**: every pair in the template, such as `action=settings`, must be in the URL, in any order.
+- **Values are percent-decoded, and `+` is a space**, as in `URLSearchParams`. Literal query pairs are decoded the same way.
+- **Exploded variables are read from repeated keys**: `{?tags*}` reads `tags=new&tags=sale` as `["new", "sale"]`. A repeated key for a variable that isn't exploded is reported as invalid Route Parameters, as in `parseParams`.
+- **A malformed percent-escape**, such as `?q=%ZZ` or `?q=%FF`, in a key the template reads means the URL doesn't match, though `URLSearchParams` would accept it. Unknown pairs are never checked.
+
+### Fragments
+
+A template's fragment part, a `{#x}` expression or literal text after `#`, is matched against the URL's hash:
+
+```ts
+const docs = defineRouteSet("docs", {
+  Guide: route("/guide{#section}"),
+  Reviews: route("/items/{id}#reviews"),
+  Steps: route("/steps{#steps*}"),
+});
+
+const matchDocsUrl = createUrlMatcher(docs, "https://docs.example.com");
+
+matchDocsUrl(docs.Guide, "https://docs.example.com/guide#setup/install");
+// { success: true, data: { section: "setup/install" } }
+
+matchDocsUrl(docs.Guide, "https://docs.example.com/guide");
+// { success: true, data: {} }
+
+matchDocsUrl(docs.Steps, "https://docs.example.com/steps#a,b%2Cc");
+// { success: true, data: { steps: ["a", "b,c"] } }
+
+matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#reviews");
+// { success: true, data: { id: "7" } }
+
+matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#details");
+// undefined
+```
+
+- **A `{#x}` expression reads the hash**, percent-decoded. Reserved characters, including `/` and `?`, are allowed. A missing or empty hash leaves the variable undefined.
+- **An exploded `{#x*}` is read as a list**, split on `,`. With several variables, as in `{#x,y}`, values are split on `,` and filled left to right.
+- **A literal fragment must equal the hash**, compared in encoded form. A URL with any other hash, or none, doesn't match.
+
+### Values that don't round-trip
+
+Matching is not an exact inverse of building. Values come back as strings, or lists of strings, unless a schema coerces them. And some values come back changed:
+
+```ts
+const filesUrlTo = createUrlTo(files, "https://files.example.com");
+
+matchFilesUrl(files.Raw, filesUrlTo(files.Raw, { path: "a%2Fb" }));
+// { success: true, data: { path: "a/b" } }
+
+matchFilesUrl(
+  files.Report,
+  filesUrlTo(files.Report, { id: "7", format: "tar.gz" }),
+);
+// { success: true, data: { id: "7.tar", format: "gz" } }
+
+matchFilesUrl(
+  files.Docs,
+  filesUrlTo(files.Docs, { sections: { lang: "en", page: "setup" } }),
+);
+// { success: true, data: { sections: ["lang=en", "page=setup"] } }
+```
+
+- **A reserved value containing `%2F` comes back with `/`.** A `{+x}` expansion keeps percent-escapes as they are, and matching decodes them.
+- **A label value containing `.` loses everything before its last dot** to the preceding variable, by leftmost-longest. The same goes for any value containing the text that follows its variable: `/v/{name}-{version}` builds `{ name: "a", version: "b-c" }` as `/v/a-b-c`, which reads back as `name: "a-b"`, `version: "c"`. Two variables with nothing between them, as in `/v/{name}{version}`, give the first one everything.
+- **Records come back as lists**, since exploded variables are never read as records.
+
+### Templates with parts out of order
+
+A URL has its path, then its query, then its fragment. A template can be written with its parts in another order: path content (a literal or a path-type expression) after a query or fragment part, or query content after a fragment part. Such a Route still builds paths and URLs, but URL Matching rejects it. Passing it to a URL matcher is a compile error, and the first match against it throws a `TypeError` naming the Route:
+
+```ts
+const legacy = defineRouteSet("legacy", {
+  Find: route("/search?q={term}"),
+  Item: route("/items?view=full{/id}"),
+  Search: route("/search{?q}/results"),
+  Section: route("/guide#{section}"),
+});
+
+const matchLegacyUrl = createUrlMatcher(legacy, "https://legacy.example.com");
+
+matchLegacyUrl(legacy.Search, "https://legacy.example.com/search/results"); // compile error: path content after a query part
+// TypeError: Route "Search" in Route Set "legacy" can't be used for URL Matching: its parts are out of order, with path content after a query part
+
+matchLegacyUrl(legacy.Find, "https://legacy.example.com/search?q=lamp"); // compile error: path content after a query part
+// TypeError: Route "Find" in Route Set "legacy" can't be used for URL Matching: its parts are out of order, with path content after a query part
+```
+
+In `/search?q={term}`, `/items?view=full{/id}` and `/guide#{section}`, the expression is path-type, so it is path content even though it follows `?` or `#`. Write a query variable with a query expression instead: `/search{?q}` builds `/search?q=lamp` and matches it.
 
 ## Next.js
 
@@ -645,17 +857,18 @@ export const urlTo = createNextUrlTo(app, "https://www.example.com"); // was: cr
 
 From `@envylabs/url-to`:
 
-| Export                                       | Description                                                                                   |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `route(template, { params?, meta?, next? })` | Declares a Route.                                                                             |
-| `defineRouteSet(name, routes)`               | Groups Routes into a named Route Set.                                                         |
-| `createPathTo(routeSet)`                     | Creates a path-to: `(route, params?) => string`.                                              |
-| `createUrlTo(routeSet, origin)`              | Creates a url-to: `(route, params?) => string`. Throws a `TypeError` for an invalid Origin.   |
-| `parseParams(route, ...sources)`             | Validates incoming Route Parameters: `{ success: true, data } \| { success: false, issues }`. |
-| `parseParamsOrThrow(route, ...sources)`      | Like `parseParams`, but returns the data and throws a `UrlToError`.                           |
-| `UrlToError`                                 | Thrown for invalid Route Parameters; exposes `route`, `routeSetName`, and `issues`.           |
+| Export                                       | Description                                                                                                          |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `route(template, { params?, meta?, next? })` | Declares a Route.                                                                                                    |
+| `defineRouteSet(name, routes)`               | Groups Routes into a named Route Set.                                                                                |
+| `createPathTo(routeSet)`                     | Creates a path-to: `(route, params?) => string`.                                                                     |
+| `createUrlTo(routeSet, origin)`              | Creates a url-to: `(route, params?) => string`. Throws a `TypeError` for an invalid Origin.                          |
+| `parseParams(route, ...sources)`             | Validates incoming Route Parameters: `{ success: true, data } \| { success: false, issues }`.                        |
+| `parseParamsOrThrow(route, ...sources)`      | Like `parseParams`, but returns the data and throws a `UrlToError`.                                                  |
+| `createUrlMatcher(routeSet, origin)`         | Creates a URL matcher: `(route, url) => ParseParamsResult \| undefined`. Throws a `TypeError` for an invalid Origin. |
+| `UrlToError`                                 | Thrown for invalid Route Parameters; exposes `route`, `routeSetName`, and `issues`.                                  |
 
-Types: `Route`, `RouteSet`, `RouteDefinition`, `RouteParameters`, `PathTo`, `UrlTo`, `ParamsSource`, `ParseParamsResult`, `UrlToIssue`.
+Types: `Route`, `RouteSet`, `RouteDefinition`, `RouteParameters`, `PathTo`, `UrlTo`, `UrlMatcher`, `ParamsSource`, `ParseParamsResult`, `UrlToIssue`.
 
 From `@envylabs/url-to/next`:
 
