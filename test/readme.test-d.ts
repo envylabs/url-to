@@ -181,6 +181,27 @@ describe("README: URL Matching", () => {
   });
 });
 
+describe("README: URL Matching, templates with parts out of order", () => {
+  it("rejects them at compile time", () => {
+    const legacy = defineRouteSet("legacy", {
+      Item: route("/items?view=full{/id}"),
+      Search: route("/search{?q}/results"),
+      Section: route("/guide#{section}"),
+    });
+    const matchLegacyUrl = createUrlMatcher(
+      legacy,
+      "https://legacy.example.com",
+    );
+
+    // @ts-expect-error: path content after a query part
+    matchLegacyUrl(legacy.Search, "https://legacy.example.com/search/results");
+    // @ts-expect-error: path content after a query part
+    matchLegacyUrl(legacy.Item, "https://legacy.example.com/items");
+    // @ts-expect-error: path content after a fragment part
+    matchLegacyUrl(legacy.Section, "https://legacy.example.com/guide");
+  });
+});
+
 describe("README: URL Matching, query matching", () => {
   it("types query variables as optional strings, or lists for exploded ones", () => {
     const app = defineRouteSet("app", {

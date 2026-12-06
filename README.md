@@ -287,7 +287,7 @@ try {
 
 The issue messages come from your schema (or, for template-only Routes, from this package). If your schema's own messages include the input value, those messages will too.
 
-Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, an asynchronous schema, or a Route that [URL Matching](#url-matching) can't match.
+Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, an asynchronous schema, or a Route whose template has [parts out of order](#templates-with-parts-out-of-order) passed to a URL matcher.
 
 ## Reverse parsing
 
@@ -491,6 +491,25 @@ matchDocsUrl(docs.Reviews, "https://docs.example.com/items/7#details");
 - **A `{#x}` expression reads the hash**, percent-decoded. Reserved characters, including `/`, are allowed. A missing or empty hash leaves the variable undefined.
 - **An exploded `{#x*}` is read as a list**, split on `,`. With several variables, as in `{#x,y}`, values are split on `,` and filled left to right.
 - **A literal fragment must equal the hash**, compared in encoded form. A URL with any other hash, or none, doesn't match.
+
+### Templates with parts out of order
+
+A URL has its path, then its query, then its fragment. A template can be written with its parts in another order: path content (a literal or a path-type expression) after a query or fragment part, or query content after a fragment part. Such a Route still builds paths and URLs, but URL Matching rejects it. Passing it to a URL matcher is a compile error, and the first match against it throws a `TypeError` naming the Route:
+
+```ts
+const legacy = defineRouteSet("legacy", {
+  Item: route("/items?view=full{/id}"),
+  Search: route("/search{?q}/results"),
+  Section: route("/guide#{section}"),
+});
+
+const matchLegacyUrl = createUrlMatcher(legacy, "https://legacy.example.com");
+
+matchLegacyUrl(legacy.Search, "https://legacy.example.com/search/results"); // compile error: path content after a query part
+// TypeError: Route "Search" in Route Set "legacy" can't be used for URL Matching: its parts are out of order, with path content after a query part
+```
+
+In `/items?view=full{/id}` and `/guide#{section}`, the expression is path-type, so it is path content even though it follows `?` or `#`.
 
 ## Next.js
 

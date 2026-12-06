@@ -3,18 +3,30 @@ import { parseParams, type ParseParamsResult } from "./parse.js";
 import type { Route, RouteSet } from "./route-set.js";
 import type { RouteDefinition } from "./route.js";
 import { compileTemplateMatcher } from "./template/match.js";
+import type { CheckPartOrder, PartOrderError } from "./template/types.js";
 
 /**
  * Matches URLs against the Routes of one Route Set, on one Origin. Returns
  * `undefined` when the URL doesn't match, and otherwise the Route's validated
- * Route Parameters or each problem with them, as `parseParams` does.
+ * Route Parameters or each problem with them, as `parseParams` does. A Route
+ * whose template has parts out of order is a compile error.
  */
 export type UrlMatcher<RouteSetName extends string> = <
   R extends Route<RouteDefinition, string, RouteSetName>,
 >(
-  route: R,
+  route: MatchableRoute<R>,
   url: string | URL,
 ) => ParseParamsResult<R> | undefined;
+
+/**
+ * `R`, or the `PartOrderError` its template's parts out of order raise. A
+ * conditional type rather than an intersection, so that `R` is inferred from
+ * the Route alone.
+ */
+type MatchableRoute<R extends Route> =
+  CheckPartOrder<R["template"]> extends PartOrderError
+    ? CheckPartOrder<R["template"]>
+    : R;
 
 /**
  * Creates a URL matcher for a Route Set and an Origin.
@@ -47,7 +59,12 @@ export function createUrlMatcher<RouteSetName extends string>(
 ): UrlMatcher<RouteSetName> {
   const serializedOrigin = parseOrigin(origin);
 
-  return (route, input) => {
+  return <R extends Route<RouteDefinition, string, RouteSetName>>(
+    matchable: MatchableRoute<R>,
+    input: string | URL,
+  ): ParseParamsResult<R> | undefined => {
+    // A Route whose check failed at compile time is still checked below.
+    const route = matchable as R;
     const matcher = compileTemplateMatcher(route.template);
     if (!matcher.supported) {
       throw new TypeError(

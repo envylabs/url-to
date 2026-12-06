@@ -3,7 +3,14 @@ import { describe, expect, it } from "vitest";
 
 import { z } from "zod";
 
-import { createUrlMatcher, defineRouteSet, route } from "../src/index.js";
+import {
+  createPathTo,
+  createUrlMatcher,
+  defineRouteSet,
+  type Route,
+  route,
+  type RouteDefinition,
+} from "../src/index.js";
 
 import { operators } from "./fixtures/operators.js";
 import { app } from "./fixtures/route-sets.js";
@@ -426,6 +433,80 @@ describe("Routes with a schema", () => {
       issues: [expect.objectContaining({ path: ["term"] })],
       success: false,
     });
+  });
+});
+
+describe("templates with parts out of order", () => {
+  const unordered = defineRouteSet("unordered", {
+    FragmentExpressionThenPathExpression: route("/items{#top}{id}"),
+    FragmentExpressionThenPathLiteral: route("/items{#top}/more"),
+    FragmentExpressionThenQueryExpression: route("/items{#top}{?view}"),
+    FragmentExpressionThenQueryLiteral: route("/items{#top}?view=list"),
+    FragmentLiteralThenPathExpression: route("/items#{section}"),
+    FragmentLiteralThenQueryExpression: route("/items#top{&view}"),
+    QueryExpressionThenPathExpression: route("/items{?view}{id}"),
+    QueryExpressionThenPathLiteral: route("/items{?view}/more"),
+    QueryLiteralThenPathExpression: route("/items?view=list{/id}"),
+    QueryLiteralThenSimpleExpression: route("/items?view={view}"),
+  });
+  // Type-erased, as a JavaScript caller would pass them.
+  const erased = (
+    definition: Route<RouteDefinition, string, "unordered">,
+  ): Route<RouteDefinition, string, "unordered"> => definition;
+  const matchUrl = createUrlMatcher(unordered, "https://example.com");
+
+  it.each([
+    ["FragmentExpressionThenPathExpression", "path", "fragment"],
+    ["FragmentExpressionThenPathLiteral", "path", "fragment"],
+    ["FragmentExpressionThenQueryExpression", "query", "fragment"],
+    ["FragmentExpressionThenQueryLiteral", "query", "fragment"],
+    ["FragmentLiteralThenPathExpression", "path", "fragment"],
+    ["FragmentLiteralThenQueryExpression", "query", "fragment"],
+    ["QueryExpressionThenPathExpression", "path", "query"],
+    ["QueryExpressionThenPathLiteral", "path", "query"],
+    ["QueryLiteralThenPathExpression", "path", "query"],
+    ["QueryLiteralThenSimpleExpression", "path", "query"],
+  ] as const)(
+    "throw a TypeError naming the Route and Route Set on first match: %s",
+    (name, later, earlier) => {
+      expect(() =>
+        matchUrl(erased(unordered[name]), "https://example.com/items"),
+      ).toThrow(
+        new TypeError(
+          `Route "${name}" in Route Set "unordered" can't be used for URL Matching: its parts are out of order, with ${later} content after a ${earlier} part`,
+        ),
+      );
+    },
+  );
+
+  it("are still built", () => {
+    const pathTo = createPathTo(unordered);
+
+    expect(pathTo(unordered.QueryExpressionThenPathLiteral, {})).toBe(
+      "/items/more",
+    );
+    expect(
+      pathTo(unordered.FragmentExpressionThenQueryLiteral, { top: "a" }),
+    ).toBe("/items#a?view=list");
+  });
+
+  it("aren't reported for parts in order", () => {
+    const ordered = defineRouteSet("ordered", {
+      FragmentText: route("/items#top?view=list/more"),
+      QueryText: route("/items?view=list/more{&page}&sort=name{#top}"),
+      Repeated: route("/items{?view}{?page}{#top}{#bottom}"),
+    });
+    const matchOrdered = createUrlMatcher(ordered, "https://example.com");
+
+    for (const orderedRoute of [
+      ordered.FragmentText,
+      ordered.QueryText,
+      ordered.Repeated,
+    ]) {
+      expect(() =>
+        matchOrdered(orderedRoute, "https://example.com/items"),
+      ).not.toThrow();
+    }
   });
 });
 

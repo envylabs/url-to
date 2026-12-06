@@ -10,7 +10,9 @@ import {
   defineRouteSet,
   parseParams,
   parseParamsOrThrow,
+  type Route,
   route,
+  type RouteDefinition,
   UrlToError,
 } from "../src/index.js";
 import {
@@ -485,6 +487,49 @@ describe("README: URL Matching, path operators", () => {
       data: { a: "1" },
       success: true,
     });
+  });
+});
+
+describe("README: URL Matching, templates with parts out of order", () => {
+  const legacy = defineRouteSet("legacy", {
+    Item: route("/items?view=full{/id}"),
+    Search: route("/search{?q}/results"),
+    Section: route("/guide#{section}"),
+  });
+  // Type-erased, as a JavaScript caller would pass them.
+  const erased = (
+    definition: Route<RouteDefinition, string, "legacy">,
+  ): Route<RouteDefinition, string, "legacy"> => definition;
+  const matchLegacyUrl = createUrlMatcher(legacy, "https://legacy.example.com");
+
+  it("throws a TypeError naming the Route on first match", () => {
+    expect(() =>
+      matchLegacyUrl(
+        erased(legacy.Search),
+        "https://legacy.example.com/search/results",
+      ),
+    ).toThrow(
+      new TypeError(
+        'Route "Search" in Route Set "legacy" can\'t be used for URL Matching: its parts are out of order, with path content after a query part',
+      ),
+    );
+    expect(() =>
+      matchLegacyUrl(erased(legacy.Item), "https://legacy.example.com/items"),
+    ).toThrow(/with path content after a query part$/);
+    expect(() =>
+      matchLegacyUrl(
+        erased(legacy.Section),
+        "https://legacy.example.com/guide",
+      ),
+    ).toThrow(/with path content after a fragment part$/);
+  });
+
+  it("still builds them", () => {
+    const pathTo = createPathTo(legacy);
+
+    expect(pathTo(legacy.Search, { q: "lamp" })).toBe("/search?q=lamp/results");
+    expect(pathTo(legacy.Item, { id: "7" })).toBe("/items?view=full/7");
+    expect(pathTo(legacy.Section, { section: "setup" })).toBe("/guide#setup");
   });
 });
 

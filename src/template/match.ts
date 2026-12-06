@@ -93,6 +93,13 @@ const operatorCharacterOf = new Map(
 
 const cache = new Map<string, TemplateMatcher>();
 
+/** The parts of a template, in the order a URL has them. */
+const sectionOrder: readonly (keyof TemplateSections)[] = [
+  "path",
+  "query",
+  "fragment",
+];
+
 /**
  * Compiles a template for URL Matching. Compiled once and cached per
  * template, as parsing is.
@@ -103,7 +110,8 @@ export function compileTemplateMatcher(template: string): TemplateMatcher {
     return cached;
   }
 
-  const compiled = compileSections(splitSections(parseTemplate(template)));
+  const sections = splitSections(parseTemplate(template));
+  const compiled = "reason" in sections ? sections : compileSections(sections);
   const matcher: TemplateMatcher =
     "reason" in compiled
       ? { reason: compiled.reason, supported: false }
@@ -604,21 +612,44 @@ function sectionOf(operator: OperatorSpec): keyof TemplateSections {
   return character === "#" ? "fragment" : "path";
 }
 
+/**
+ * Splits a template into its parts, or returns why they are out of order:
+ * path content after a query or fragment part, or query content after a
+ * fragment part.
+ */
 function splitSections({
   parts,
 }: {
   readonly parts: readonly TemplatePart[];
-}): TemplateSections {
+}): TemplateSections | Unsupported {
   const sections: Record<keyof TemplateSections, TemplatePart[]> = {
     fragment: [],
     path: [],
     query: [],
   };
   let current: keyof TemplateSections = "path";
+  let latest: keyof TemplateSections = "path";
+
+  const place = (
+    section: keyof TemplateSections,
+    part: TemplatePart,
+  ): undefined | Unsupported => {
+    if (sectionOrder.indexOf(section) < sectionOrder.indexOf(latest)) {
+      return {
+        reason: `its parts are out of order, with ${section} content after a ${latest} part`,
+      };
+    }
+    latest = section;
+    sections[section].push(part);
+    return undefined;
+  };
 
   for (const part of parts) {
     if (part.kind === "expression") {
-      sections[sectionOf(part.operator)].push(part);
+      const outOfOrder = place(sectionOf(part.operator), part);
+      if (outOfOrder) {
+        return outOfOrder;
+      }
       continue;
     }
 
@@ -629,7 +660,10 @@ function splitSections({
       } else if (piece.startsWith("?") && current === "path") {
         current = "query";
       }
-      sections[current].push({ kind: "literal", text: piece });
+      const outOfOrder = place(current, { kind: "literal", text: piece });
+      if (outOfOrder) {
+        return outOfOrder;
+      }
     }
   }
   return sections;
