@@ -3,6 +3,8 @@ export { UrlToError } from "./errors.js";
 export type { RouteParameters } from "./params.js";
 export type { ParamsSource, ParseParamsResult } from "./parse.js";
 export { parseParams, parseParamsOrThrow } from "./parse.js";
+export type { PathMatcher } from "./path-matcher.js";
+export { createPathMatcher } from "./path-matcher.js";
 export type { PathTo } from "./path-to.js";
 export { createPathTo } from "./path-to.js";
 export type { Route, RouteSet } from "./route-set.js";

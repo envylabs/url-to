@@ -25,6 +25,7 @@ The package is ESM-only, tree-shakable, and has no runtime dependencies.
 - [Errors](#errors)
 - [Reverse parsing](#reverse-parsing)
 - [URL Matching](#url-matching)
+- [Path Matching](#path-matching)
 - [Next.js](#nextjs)
 - [Adopting @envylabs/url-to in an existing app](#adopting-envylabsurl-to-in-an-existing-app)
 - [API summary](#api-summary)
@@ -287,7 +288,7 @@ try {
 
 The issue messages come from your schema (or, for template-only Routes, from this package). If your schema's own messages include the input value, those messages will too.
 
-Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, an asynchronous schema, or a Route whose template has [parts out of order](#templates-with-parts-out-of-order) passed to a URL matcher.
+Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, an asynchronous schema, or a Route whose template has [parts out of order](#templates-with-parts-out-of-order) passed to a URL or path matcher.
 
 ## Reverse parsing
 
@@ -525,7 +526,7 @@ matchFilesUrl(
 
 ### Templates with parts out of order
 
-A URL has its path, then its query, then its fragment. A template can be written with its parts in another order: path content (a literal or a path-type expression) after a query or fragment part, or query content after a fragment part. Such a Route still builds paths and URLs, but URL Matching rejects it. Passing it to a URL matcher is a compile error, and the first match against it throws a `TypeError` naming the Route:
+A URL has its path, then its query, then its fragment. A template can be written with its parts in another order: path content (a literal or a path-type expression) after a query or fragment part, or query content after a fragment part. Such a Route still builds paths and URLs, but URL and Path Matching reject it. Passing it to a URL or path matcher is a compile error, and the first match against it throws a `TypeError` naming the Route:
 
 ```ts
 const legacy = defineRouteSet("legacy", {
@@ -545,6 +546,43 @@ matchLegacyUrl(legacy.Find, "https://legacy.example.com/search?q=lamp"); // comp
 ```
 
 In `/search?q={term}`, `/items?view=full{/id}` and `/guide#{section}`, the expression is path-type, so it is path content even though it follows `?` or `#`. Write a query variable with a query expression instead: `/search{?q}` builds `/search?q=lamp` and matches it.
+
+## Path Matching
+
+Middleware, service workers and links often have only a path, or run on several Origins (preview deploys, `localhost`). `createPathMatcher(routeSet)` creates a path matcher, called with a Route and a path:
+
+```ts
+import { createPathMatcher } from "@envylabs/url-to";
+
+const matchTrackerPath = createPathMatcher(tracker);
+
+matchTrackerPath(tracker.Issue, "/app/issues/42?tab=1#top");
+// { success: true, data: { project: "app", number: 42 } }
+
+matchTrackerPath(tracker.Issue, "/app/issues/latest");
+// { success: false, issues: [{ path: ["number"], message: "..." }] }
+
+matchTrackerPath(tracker.Issue, "/app/pulls/42");
+// undefined
+
+matchTrackerPath(tracker.Issue, "https://tracker.example.com/app/issues/42");
+// undefined: only root-relative paths can match
+```
+
+It has the same three outcomes as a URL matcher, and follows every [URL Matching rule](#url-matching) except the Origin check. A path may carry a query and a fragment, as path-to builds them.
+
+Only a root-relative path can match: a string starting with a single `/`. An absolute URL, a protocol-relative string such as `//other.example.com/x`, a relative path such as `items/1`, and the empty string don't match, and nothing is thrown. So a URL from another host is never mistaken for one of your paths. A path is normalized as a URL's path is: `.` and `..` segments are resolved, and `\` is read as `/`.
+
+A path matcher takes only strings, so a `URL` can't have its Origin ignored by accident. To match a `URL` on any Origin, pass its path, query and hash:
+
+```ts
+const url = new URL("https://preview-7.tracker.example.com/app/issues/42");
+
+matchTrackerPath(tracker.Issue, url.pathname + url.search + url.hash);
+// { success: true, data: { project: "app", number: 42 } }
+```
+
+Path Matching agrees with URL Matching: for any URL `u`, matching `u.pathname + u.search + u.hash` as a path gives the same result as matching `u` with a URL matcher on `u`'s Origin.
 
 ## Next.js
 
@@ -652,6 +690,8 @@ import Link from "next/link";
 **`typedRoutes`.** With [`typedRoutes`](https://nextjs.org/docs/app/api-reference/config/typescript#statically-typed-links) enabled in `next.config`, the path-to's result is typed as Next's `Route`, which `Link`, `router.push`, `redirect`, and `Form` accept. Without `typedRoutes`, Next's `Route` is effectively `string`, and the template checks still apply, so you get drift detection with untyped links too.
 
 **`basePath`.** The Next path-to leaves your app's `basePath` out, because `Link`, the router, `Form`, and `redirect` add it themselves. Including it would prefix it twice.
+
+**Path Matching.** There's no Next-specific path matcher: use [`createPathMatcher`](#path-matching) with your Next Route Set. It expects paths without the `basePath`, which is what `usePathname()` and `request.nextUrl.pathname` give.
 
 ### 5. Build URLs with `createNextUrlTo`
 
@@ -866,9 +906,10 @@ From `@envylabs/url-to`:
 | `parseParams(route, ...sources)`             | Validates incoming Route Parameters: `{ success: true, data } \| { success: false, issues }`.                        |
 | `parseParamsOrThrow(route, ...sources)`      | Like `parseParams`, but returns the data and throws a `UrlToError`.                                                  |
 | `createUrlMatcher(routeSet, origin)`         | Creates a URL matcher: `(route, url) => ParseParamsResult \| undefined`. Throws a `TypeError` for an invalid Origin. |
+| `createPathMatcher(routeSet)`                | Creates a path matcher: `(route, path) => ParseParamsResult \| undefined`.                                           |
 | `UrlToError`                                 | Thrown for invalid Route Parameters; exposes `route`, `routeSetName`, and `issues`.                                  |
 
-Types: `Route`, `RouteSet`, `RouteDefinition`, `RouteParameters`, `PathTo`, `UrlTo`, `UrlMatcher`, `ParamsSource`, `ParseParamsResult`, `UrlToIssue`.
+Types: `Route`, `RouteSet`, `RouteDefinition`, `RouteParameters`, `PathTo`, `UrlTo`, `UrlMatcher`, `PathMatcher`, `ParamsSource`, `ParseParamsResult`, `UrlToIssue`.
 
 From `@envylabs/url-to/next`:
 

@@ -5,6 +5,7 @@ import { describe, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 
 import {
+  createPathMatcher,
   createPathTo,
   createUrlMatcher,
   createUrlTo,
@@ -222,6 +223,40 @@ describe("README: URL Matching, query matching", () => {
         string | string[] | undefined
       >();
     }
+  });
+});
+
+describe("README: Path Matching", () => {
+  const tracker = defineRouteSet("tracker", {
+    Issue: route("/{project}/issues/{number}", {
+      params: z.object({
+        number: z.coerce.number().int().positive(),
+        project: z.string(),
+      }),
+    }),
+  });
+  const matchTrackerPath = createPathMatcher(tracker);
+
+  it("types data with the schema's output, or undefined when it doesn't match", () => {
+    const result = matchTrackerPath(tracker.Issue, "/app/issues/42?tab=1#top");
+
+    expectTypeOf(result).toExtend<object | undefined>();
+    if (result === undefined) {
+      expectTypeOf(result).toEqualTypeOf<undefined>();
+    } else if (result.success) {
+      expectTypeOf(result.data).toEqualTypeOf<{
+        number: number;
+        project: string;
+      }>();
+    }
+  });
+
+  it("takes only strings", () => {
+    const url = new URL("https://preview-7.tracker.example.com/app/issues/42");
+
+    // @ts-expect-error: a URL's Origin can't be ignored by accident
+    matchTrackerPath(tracker.Issue, url);
+    matchTrackerPath(tracker.Issue, url.pathname + url.search + url.hash);
   });
 });
 

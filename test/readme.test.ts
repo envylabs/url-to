@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  createPathMatcher,
   createPathTo,
   createUrlMatcher,
   createUrlTo,
@@ -648,6 +649,57 @@ describe("README: URL Matching, query matching", () => {
   });
 });
 
+describe("README: Path Matching", () => {
+  const tracker = defineRouteSet("tracker", {
+    Issue: route("/{project}/issues/{number}", {
+      params: z.object({
+        number: z.coerce.number().int().positive(),
+        project: z.string(),
+      }),
+    }),
+  });
+  const matchTrackerPath = createPathMatcher(tracker);
+
+  it("has the three outcomes of URL Matching", () => {
+    expect(matchTrackerPath(tracker.Issue, "/app/issues/42?tab=1#top")).toEqual(
+      { data: { number: 42, project: "app" }, success: true },
+    );
+    expect(matchTrackerPath(tracker.Issue, "/app/issues/latest")).toEqual({
+      issues: [expect.objectContaining({ path: ["number"] })],
+      success: false,
+    });
+    expect(matchTrackerPath(tracker.Issue, "/app/pulls/42")).toBeUndefined();
+  });
+
+  it.each([
+    "https://tracker.example.com/app/issues/42",
+    "//other.example.com/app/issues/42",
+    "app/issues/42",
+    "",
+  ])("matches only a root-relative path: %j", (path) => {
+    expect(matchTrackerPath(tracker.Issue, path)).toBeUndefined();
+  });
+
+  it("normalizes a path as a URL's path is", () => {
+    expect(matchTrackerPath(tracker.Issue, "/app/pulls/../issues/42")).toEqual({
+      data: { number: 42, project: "app" },
+      success: true,
+    });
+    expect(matchTrackerPath(tracker.Issue, "/app\\issues\\42")).toEqual({
+      data: { number: 42, project: "app" },
+      success: true,
+    });
+  });
+
+  it("matches a URL's path, query and hash", () => {
+    const url = new URL("https://preview-7.tracker.example.com/app/issues/42");
+
+    expect(
+      matchTrackerPath(tracker.Issue, url.pathname + url.search + url.hash),
+    ).toEqual({ data: { number: 42, project: "app" }, success: true });
+  });
+});
+
 describe("README: Next.js", () => {
   const web = defineNextRouteSet("web", {
     Docs: route("/docs{/slug*}"),
@@ -678,6 +730,16 @@ describe("README: Next.js", () => {
       "https://www.example.com/app/items/42",
     );
     expect(urlTo(web.Home)).toBe("https://www.example.com/app");
+  });
+
+  it("matches paths without the basePath", () => {
+    const matchWebPath = createPathMatcher(web);
+
+    expect(matchWebPath(web.Item, "/items/42")).toEqual({
+      data: { id: "42" },
+      success: true,
+    });
+    expect(matchWebPath(web.Item, "/app/items/42")).toBeUndefined();
   });
 });
 
