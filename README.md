@@ -571,7 +571,7 @@ matchTrackerPath(tracker.Issue, "https://tracker.example.com/app/issues/42");
 
 It has the same three outcomes as a URL matcher, and follows every [URL Matching rule](#url-matching) except the Origin check. A path may carry a query and a fragment, as path-to builds them.
 
-Only a root-relative path can match: a string starting with a single `/`. An absolute URL, a protocol-relative string such as `//other.example.com/x`, a relative path such as `items/1`, and the empty string don't match, and nothing is thrown. So a URL from another host is never mistaken for one of your paths. A path is normalized as a URL's path is: `.` and `..` segments are resolved, and `\` is read as `/`.
+Only a root-relative path can match: a string starting with a single `/`. An absolute URL, a protocol-relative string such as `//other.example.com/x`, a relative path such as `items/1`, and the empty string don't match, and nothing is thrown. Neither does a path whose leading `/` is followed by another `/` or a `\` once tabs and newlines are removed, since a URL parser reads that as naming a host. So a URL from another host is never mistaken for one of your paths. A path is normalized as a URL's path is: `.` and `..` segments are resolved, and `\` is read as `/`.
 
 A path matcher takes only strings, so a `URL` can't have its Origin ignored by accident. To match a `URL` on any Origin, pass its path, query and hash:
 
