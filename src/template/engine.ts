@@ -41,7 +41,8 @@ export interface TemplateVariable {
   readonly operator: OperatorSpec;
 }
 
-type TemplatePart =
+/** Literal text, or an expression with its operator and variables. */
+export type TemplatePart =
   | {
       readonly kind: "expression";
       readonly operator: OperatorSpec;
@@ -242,7 +243,7 @@ const reservedAllowed =
  * `allowReserved` is set, in which case reserved characters and existing
  * pct-encoded triplets are kept too (as for literals and `{+x}`).
  */
-function encode(value: string, allowReserved: boolean): string {
+export function encode(value: string, allowReserved: boolean): string {
   return value.replace(
     allowReserved ? reservedAllowed : unreservedOnly,
     (run) =>

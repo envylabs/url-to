@@ -24,6 +24,7 @@ The package is ESM-only, tree-shakable, and has no runtime dependencies.
 - [meta](#meta)
 - [Errors](#errors)
 - [Reverse parsing](#reverse-parsing)
+- [URL Matching](#url-matching)
 - [Next.js](#nextjs)
 - [Adopting @envylabs/url-to in an existing app](#adopting-envylabsurl-to-in-an-existing-app)
 - [API summary](#api-summary)
@@ -286,7 +287,7 @@ try {
 
 The issue messages come from your schema (or, for template-only Routes, from this package). If your schema's own messages include the input value, those messages will too.
 
-Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, or an asynchronous schema.
+Configuration mistakes throw a `TypeError` instead: an invalid template, an invalid Origin or `basePath`, an asynchronous schema, or a Route that [URL Matching](#url-matching) can't match.
 
 ## Reverse parsing
 
@@ -333,6 +334,56 @@ parseParamsOrThrow(
 ```
 
 In a Next.js App Router page, pass the awaited `params` and `searchParams` records as they are: `parseParams(app.ItemSearch, await params, await searchParams)`. Undefined values are ignored.
+
+## URL Matching
+
+Apps without a router can recognize URLs with the same Routes they build links from. `createUrlMatcher(routeSet, origin)` creates a URL matcher, called with a Route and a URL (a `string` or a `URL`):
+
+```ts
+import { createUrlMatcher } from "@envylabs/url-to";
+
+export const tracker = defineRouteSet("tracker", {
+  Issue: route("/{project}/issues/{number}", {
+    params: z.object({
+      number: z.coerce.number().int().positive(),
+      project: z.string(),
+    }),
+  }),
+});
+
+const matchTrackerUrl = createUrlMatcher(
+  tracker,
+  "https://tracker.example.com",
+);
+
+matchTrackerUrl(
+  tracker.Issue,
+  "https://tracker.example.com/app/issues/42?tab=1#top",
+);
+// { success: true, data: { project: "app", number: 42 } }
+
+matchTrackerUrl(tracker.Issue, "https://tracker.example.com/app/issues/latest");
+// { success: false, issues: [{ path: ["number"], message: "..." }] }
+
+matchTrackerUrl(tracker.Issue, "https://tracker.example.com/app/pulls/42");
+// undefined
+```
+
+Each call has one of three outcomes:
+
+- **Doesn't match**: `undefined`. The URL is on another Origin (scheme, host or port), its path doesn't fit the template, it has a malformed percent-escape, or it is a relative or unparseable string. Nothing is thrown.
+- **Matches, with invalid Route Parameters**: `{ success: false, issues }`, as `parseParams` returns it. For example, `/items/` fits `/items/{id}`, but `id` is empty.
+- **Matches**: `{ success: true, data }`, as `parseParams` returns it. A schema sees only the template's variables, so tracking parameters never reach it.
+
+The rules:
+
+- **A simple variable never spans `/`**, and there is no trailing-slash tolerance: `/items/{id}` doesn't match `/items/1/edit` or `/items/1/`.
+- **Values are lenient**: a value runs until a `/`, so raw characters such as `:`, `@` and `!` are accepted. Values are percent-decoded as UTF-8.
+- **Literals are compared in encoded form**, so `/v/{name}-{version}` doesn't match `/v/a%2Db`.
+- **Ambiguous splits are resolved leftmost-longest**: each variable, from left to right, takes the longest text that still lets the rest match. `/v/{name}-{version}` reads `/v/a-b-c` as `name: "a-b"`, `version: "c"`.
+- **The query and hash are ignored**.
+
+URL Matching currently supports templates made of literal path text and simple single-variable expressions (`{x}`). Matching a Route whose template uses any other expression throws a `TypeError` naming the Route.
 
 ## Next.js
 
@@ -645,17 +696,18 @@ export const urlTo = createNextUrlTo(app, "https://www.example.com"); // was: cr
 
 From `@envylabs/url-to`:
 
-| Export                                       | Description                                                                                   |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `route(template, { params?, meta?, next? })` | Declares a Route.                                                                             |
-| `defineRouteSet(name, routes)`               | Groups Routes into a named Route Set.                                                         |
-| `createPathTo(routeSet)`                     | Creates a path-to: `(route, params?) => string`.                                              |
-| `createUrlTo(routeSet, origin)`              | Creates a url-to: `(route, params?) => string`. Throws a `TypeError` for an invalid Origin.   |
-| `parseParams(route, ...sources)`             | Validates incoming Route Parameters: `{ success: true, data } \| { success: false, issues }`. |
-| `parseParamsOrThrow(route, ...sources)`      | Like `parseParams`, but returns the data and throws a `UrlToError`.                           |
-| `UrlToError`                                 | Thrown for invalid Route Parameters; exposes `route`, `routeSetName`, and `issues`.           |
+| Export                                       | Description                                                                                                          |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `route(template, { params?, meta?, next? })` | Declares a Route.                                                                                                    |
+| `defineRouteSet(name, routes)`               | Groups Routes into a named Route Set.                                                                                |
+| `createPathTo(routeSet)`                     | Creates a path-to: `(route, params?) => string`.                                                                     |
+| `createUrlTo(routeSet, origin)`              | Creates a url-to: `(route, params?) => string`. Throws a `TypeError` for an invalid Origin.                          |
+| `parseParams(route, ...sources)`             | Validates incoming Route Parameters: `{ success: true, data } \| { success: false, issues }`.                        |
+| `parseParamsOrThrow(route, ...sources)`      | Like `parseParams`, but returns the data and throws a `UrlToError`.                                                  |
+| `createUrlMatcher(routeSet, origin)`         | Creates a URL matcher: `(route, url) => ParseParamsResult \| undefined`. Throws a `TypeError` for an invalid Origin. |
+| `UrlToError`                                 | Thrown for invalid Route Parameters; exposes `route`, `routeSetName`, and `issues`.                                  |
 
-Types: `Route`, `RouteSet`, `RouteDefinition`, `RouteParameters`, `PathTo`, `UrlTo`, `ParamsSource`, `ParseParamsResult`, `UrlToIssue`.
+Types: `Route`, `RouteSet`, `RouteDefinition`, `RouteParameters`, `PathTo`, `UrlTo`, `UrlMatcher`, `ParamsSource`, `ParseParamsResult`, `UrlToIssue`.
 
 From `@envylabs/url-to/next`:
 

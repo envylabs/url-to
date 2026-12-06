@@ -15,6 +15,7 @@ const DOCUMENTED_FUNCTIONS = [
   "createUrlTo",
   "parseParams",
   "parseParamsOrThrow",
+  "createUrlMatcher",
   "defineNextRouteSet",
   "createNextPathTo",
   "createNextUrlTo",

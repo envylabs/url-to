@@ -11,3 +11,5 @@ export type { RouteDefinition } from "./route.js";
 export { route } from "./route.js";
 export type { UrlTo } from "./url-to.js";
 export { createUrlTo } from "./url-to.js";
+export type { UrlMatcher } from "./url-matcher.js";
+export { createUrlMatcher } from "./url-matcher.js";

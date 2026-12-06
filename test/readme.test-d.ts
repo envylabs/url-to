@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import {
   createPathTo,
+  createUrlMatcher,
   createUrlTo,
   defineRouteSet,
   parseParams,
@@ -146,6 +147,37 @@ describe("README: meta", () => {
     expectTypeOf(app.Orders.meta).toEqualTypeOf<{
       readonly title: "Orders";
     }>();
+  });
+});
+
+describe("README: URL Matching", () => {
+  it("types data with the schema's output, or undefined when it doesn't match", () => {
+    const tracker = defineRouteSet("tracker", {
+      Issue: route("/{project}/issues/{number}", {
+        params: z.object({
+          number: z.coerce.number().int().positive(),
+          project: z.string(),
+        }),
+      }),
+    });
+    const matchTrackerUrl = createUrlMatcher(
+      tracker,
+      "https://tracker.example.com",
+    );
+    const result = matchTrackerUrl(
+      tracker.Issue,
+      "https://tracker.example.com/app/issues/42",
+    );
+
+    expectTypeOf(result).toExtend<undefined | object>();
+    if (result === undefined) {
+      expectTypeOf(result).toEqualTypeOf<undefined>();
+    } else if (result.success) {
+      expectTypeOf(result.data).toEqualTypeOf<{
+        number: number;
+        project: string;
+      }>();
+    }
   });
 });
 

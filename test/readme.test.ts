@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import {
   createPathTo,
+  createUrlMatcher,
   createUrlTo,
   defineRouteSet,
   parseParams,
@@ -326,6 +327,88 @@ describe("README: Reverse parsing", () => {
 
   it("throws a UrlToError from the throwing variant", () => {
     expect(() => parseParamsOrThrow(app.ItemSearch, {})).toThrow(UrlToError);
+  });
+});
+
+describe("README: URL Matching", () => {
+  const tracker = defineRouteSet("tracker", {
+    Issue: route("/{project}/issues/{number}", {
+      params: z.object({
+        number: z.coerce.number().int().positive(),
+        project: z.string(),
+      }),
+    }),
+  });
+  const matchTrackerUrl = createUrlMatcher(
+    tracker,
+    "https://tracker.example.com",
+  );
+
+  it("reports each of the three outcomes", () => {
+    expect(
+      matchTrackerUrl(
+        tracker.Issue,
+        "https://tracker.example.com/app/issues/42?tab=1#top",
+      ),
+    ).toEqual({ data: { number: 42, project: "app" }, success: true });
+    expect(
+      matchTrackerUrl(
+        tracker.Issue,
+        "https://tracker.example.com/app/issues/latest",
+      ),
+    ).toEqual({
+      issues: [{ message: expect.any(String) as string, path: ["number"] }],
+      success: false,
+    });
+    expect(
+      matchTrackerUrl(
+        tracker.Issue,
+        "https://tracker.example.com/app/pulls/42",
+      ),
+    ).toBeUndefined();
+  });
+
+  it("reports an empty value as invalid Route Parameters", () => {
+    const app = defineRouteSet("app", { Item: route("/items/{id}") });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(matchUrl(app.Item, "https://example.com/items/")).toEqual({
+      issues: [{ message: "must not be empty", path: ["id"] }],
+      success: false,
+    });
+    expect(
+      matchUrl(app.Item, "https://example.com/items/1/edit"),
+    ).toBeUndefined();
+    expect(matchUrl(app.Item, "https://example.com/items/1/")).toBeUndefined();
+  });
+
+  it("follows the documented rules", () => {
+    const app = defineRouteSet("app", {
+      Item: route("/items/{id}"),
+      Version: route("/v/{name}-{version}"),
+    });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(matchUrl(app.Item, "https://example.com/items/a:b@c!")).toEqual({
+      data: { id: "a:b@c!" },
+      success: true,
+    });
+    expect(
+      matchUrl(app.Version, "https://example.com/v/a%2Db"),
+    ).toBeUndefined();
+    expect(matchUrl(app.Version, "https://example.com/v/a-b-c")).toEqual({
+      data: { name: "a-b", version: "c" },
+      success: true,
+    });
+  });
+
+  it("throws for a template it can't match", () => {
+    const app = defineRouteSet("app", { File: route("/files{+path}") });
+    const matchUrl = createUrlMatcher(app, "https://example.com");
+
+    expect(() => matchUrl(app.File, "https://example.com/files/a")).toThrow(
+      TypeError,
+    );
   });
 });
 
